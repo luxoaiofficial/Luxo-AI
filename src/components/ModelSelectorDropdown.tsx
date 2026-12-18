@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
+  Activity,
   Check,
   ChevronDown,
+  Loader2,
   Lock,
   Search,
   SlidersHorizontal,
@@ -18,28 +21,34 @@ import {
   ModelTokenLimitOverride,
   ProviderConnectionStatusMap,
 } from '../types/luxo';
-import {
-  EXTENDED_CATALOG_MODEL_IDS,
-  getSelectableChatModelIds,
-  LUXO_MODEL_CATEGORIES,
-  LUXO_MODELS,
-  PUBLIC_CHAT_MODEL_IDS,
-} from '../utils/luxoLogic';
+import { LUXO_MODELS } from '../utils/luxoLogic';
 import {
   DEFAULT_PROVIDER_STATUS,
   DEFAULT_WORKING_MODEL_ID,
   formatTokenCount,
   getEffectiveModelTokenLimits,
-  isModelExecutableWithProviders,
   PROVIDER_META,
 } from '../utils/tokenLimitsEngine';
+import { ALL_MODELS_CONFIG, isModelFreeTier } from '../config/models';
 import { ModelBrandAvatar } from './LuxoLogo';
+
+export interface ModelTestOutcome {
+  ok: boolean;
+  latencyMs?: number;
+  statusCode?: number;
+  error?: string;
+}
 
 interface ModelSelectorDropdownProps {
   activeModelId: LuxoModelId;
   onSelectModel: (modelId: LuxoModelId) => void;
   user: LuxoUser;
   providerStatus?: ProviderConnectionStatusMap;
+  providerEnvMap?: {
+    GEMINI_API_KEY?: boolean;
+    OPENROUTER_API_KEY?: boolean;
+    UNOROUTER_API_KEY?: boolean;
+  };
   tokenOverrides?: Partial<Record<string, ModelTokenLimitOverride>>;
   dailyTokenUsage?: Record<string, DailyModelTokenUsage>;
   catalogModels?: CatalogModelEntry[];
@@ -49,62 +58,82 @@ interface ModelSelectorDropdownProps {
   onOpenUpgradeModal?: () => void;
   onOpenExtendedCatalog?: () => void;
   onOpenProviderSettings?: () => void;
+  onTestModel?: (modelId: string) => Promise<ModelTestOutcome>;
+  onValidateModels?: () => Promise<{
+    providers?: Record<string, { ok: boolean; reason?: string; warning?: string; count?: number; upstreamCount?: number }>;
+    models?: Array<{
+      id: string;
+      label?: string;
+      modelId?: string;
+      provider: string;
+      status: 'valid' | 'invalid' | 'unverified';
+      error?: string;
+    }>;
+    warnings?: string[];
+    report?: Array<{
+      id: string;
+      provider: string;
+      existsUpstream: boolean;
+      keyConfigured: boolean;
+      note?: string;
+    }>;
+  } | null>;
   showExtendedCatalog?: boolean;
   isCatalogUnlocked?: boolean;
   compact?: boolean;
+  borderless?: boolean;
+  openUpward?: boolean;
   labelPrefix?: string;
   testIdPrefix?: string;
 }
 
-const FLAGSHIP_QUICK_IDS: LuxoModelId[] = [
-  DEFAULT_WORKING_MODEL_ID,
-  'gemini-4-hydrogen',
-  'gemini-4-carbon',
-  'luxo-auto-router',
-  'luxo-flash',
-  'chatgpt-5-2-pro',
-  'claude-5-5-opus',
-  'claude-5-5-sonnet',
-  'deepseek-r2',
-];
+type CategoryFilterValue = 'Tümü' | 'Google Gemini' | 'OpenRouter' | 'UnoRouter' | LuxoModelCategory | string;
 
-type AvailabilityFilter = 'all' | 'active' | 'locked';
+function isChatCapableCatalogEntry(entry: CatalogModelEntry): boolean {
+  const caps = Array.isArray(entry.capabilities) ? entry.capabilities : [];
+  if (caps.length === 0) return true;
+  return !caps.every((c) => c === 'Embedding' || c === 'Audio');
+}
 
 function catalogEntryToModelConfig(entry: CatalogModelEntry): LuxoModelConfig {
-  const providerCategoryMap: Record<string, LuxoModelCategory> = {
+  const providerCategoryMap: Record<string, string> = {
+    gemini: 'Google Gemini',
     google: 'Google Gemini',
+    openrouter: 'OpenRouter',
+    unorouter: 'UnoRouter',
     openai: 'OpenAI & ChatGPT',
     anthropic: 'Anthropic Claude',
-    openrouter: 'Perplexity & Küresel AI',
-    groq: 'Perplexity & Küresel AI',
     deepseek: 'DeepSeek',
     mistral: 'Mistral & Qwen',
     qwen: 'Mistral & Qwen',
     xai: 'Grok & Meta Llama',
-    cohere: 'Perplexity & Küresel AI',
-    nvidia: 'Perplexity & Küresel AI',
-    perplexity: 'Perplexity & Küresel AI',
   };
-  const isFree =
-    entry.pricingStatus === 'FREE' || entry.pricingStatus === 'FREE_TIER';
+  // Sadece doğrulanmış 4 canlı ücretsiz model 'free' sayılır. Çalışmayan ve kotalı tüm modeller 'plus' (ücretli) yapılır.
+  const isFree = isModelFreeTier(entry.id);
+  const resolvedCategory = (providerCategoryMap[entry.providerId] ||
+    entry.category ||
+    'OpenRouter') as LuxoModelCategory;
   return {
     id: entry.id as LuxoModelId,
     name: entry.name || entry.id,
-    badge: isFree ? 'Free' : entry.pricingStatus === 'PAID' ? 'Paid' : 'Catalog',
-    category: providerCategoryMap[entry.providerId] || 'Perplexity & Küresel AI',
+    badge: isFree ? 'Ücretsiz' : 'Ücretli · Plus',
+    category: resolvedCategory,
     provider: entry.providerId as LuxoModelConfig['provider'],
     sdkBackend: entry.adapter || 'openai-compatible',
-    tagline: entry.description || `${entry.providerLabel || entry.providerId} · ${entry.id}`,
+    tagline:
+      entry.pricingNote ||
+      entry.description ||
+      `${entry.providerLabel || entry.providerId} · ${entry.id}`,
     description: entry.description || '',
     speed: 'Hızlı',
-    isLocked: !entry.executable,
-    accentColor: entry.accentColor || '#7c3aed',
+    isLocked: !isFree || !entry.executable,
+    accentColor: entry.accentColor || '#22c55e',
     thinkingLevel: 'MEDIUM',
-    tier: entry.tier || 'free',
+    tier: isFree ? 'free' : 'plus',
     contextWindow: `${Math.round((entry.contextLength || 128000) / 1000)}K`,
     logoUrl: entry.logoPath,
     allowGuest: true,
-    capabilities: entry.capabilities?.length ? entry.capabilities : ['chat'],
+    capabilities: entry.capabilities?.length ? entry.capabilities : ['Text'],
     maxInputTokens: entry.contextLength || 128000,
     maxOutputTokens: entry.maxOutputTokens || 8192,
     defaultDailyTokenLimit: 400000,
@@ -117,181 +146,208 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
   onSelectModel,
   user,
   providerStatus = DEFAULT_PROVIDER_STATUS,
+  providerEnvMap,
   tokenOverrides,
   catalogModels,
-  zeroCostEnabled = false,
   favoriteModelIds = [],
   recentModelIds = [],
   onOpenUpgradeModal,
   onOpenExtendedCatalog,
   onOpenProviderSettings,
+  onTestModel,
+  onValidateModels,
   showExtendedCatalog = false,
+  isCatalogUnlocked = false,
   compact = false,
+  borderless = false,
+  openUpward = false,
   labelPrefix,
   testIdPrefix = 'top-model-selector',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [availabilityFilter, setAvailabilityFilter] =
-    useState<AvailabilityFilter>('all');
-  const [categoryFilter, setCategoryFilter] = useState<'Tümü' | LuxoModelCategory>('Tümü');
+  const [categoryFilter, setCategoryFilter] =
+    useState<CategoryFilterValue>('Tümü');
+  const [testResults, setTestResults] = useState<
+    Record<string, { testing?: boolean; result?: ModelTestOutcome }>
+  >({});
+  const [validatingAll, setValidatingAll] = useState(false);
+  const [validationBanner, setValidationBanner] = useState<string | null>(null);
+  const [upstreamStatusMap, setUpstreamStatusMap] = useState<
+    Record<string, { existsUpstream: boolean; note?: string }>
+  >({});
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const catalogMap = useMemo(() => {
-    const map = new Map<string, CatalogModelEntry>();
-    if (catalogModels) {
-      for (const c of catalogModels) {
-        map.set(c.id, c);
-      }
+  const isProviderConfigured = (providerId: string): boolean => {
+    const p = providerId.toLowerCase();
+    if (p === 'gemini' || p === 'google') {
+      return providerEnvMap?.GEMINI_API_KEY ?? Boolean(providerStatus.google);
     }
-    return map;
-  }, [catalogModels]);
+    if (p === 'openrouter') {
+      return providerEnvMap?.OPENROUTER_API_KEY ?? Boolean(providerStatus.openrouter);
+    }
+    if (p === 'unorouter') {
+      return providerEnvMap?.UNOROUTER_API_KEY ?? Boolean(providerStatus.unorouter);
+    }
+    return Boolean(providerStatus[p]);
+  };
 
   const { allModelIds, modelMap } = useMemo(() => {
-    const baseIds = getSelectableChatModelIds(activeModelId, showExtendedCatalog);
-    const mergedMap: Record<string, LuxoModelConfig> = { ...LUXO_MODELS };
-    const idSet = new Set<string>(baseIds);
+    const mergedMap: Record<string, LuxoModelConfig> = {};
+    const idList: string[] = [];
 
-    if (catalogModels) {
-      for (const c of catalogModels) {
-        if (c.enabled === false) continue;
-        if (!mergedMap[c.id]) {
-          mergedMap[c.id] = catalogEntryToModelConfig(c);
-        }
-        if (c.executable || c.id === activeModelId || showExtendedCatalog) {
-          idSet.add(c.id);
-        }
-      }
+    const plusUnlocked = Boolean(user?.isUnlockedDev);
+
+    // 1) Tekil kaynak src/config/models.ts içindeki tüm modelleri her zaman dahil et
+    for (const def of ALL_MODELS_CONFIG) {
+      const configured = isProviderConfigured(def.provider);
+      const isPaid = !def.freeTier;
+      const paidLocked = isPaid && !plusUnlocked;
+      mergedMap[def.id] = {
+        id: def.id as LuxoModelId,
+        name: def.label,
+        badge: isPaid ? 'Ücretli · Plus' : 'Ücretsiz',
+        category: def.category as LuxoModelCategory,
+        provider: def.provider as LuxoModelConfig['provider'],
+        sdkBackend: def.modelId,
+        tagline: def.description || `${def.provider} · ${def.modelId}`,
+        description: def.description || '',
+        speed: def.isReasoning ? 'Muhakeme' : 'Hızlı',
+        isLocked: !configured || paidLocked,
+        accentColor:
+          def.provider === 'gemini'
+            ? '#10b981'
+            : def.provider === 'openrouter'
+              ? '#6366f1'
+              : '#f59e0b',
+        thinkingLevel: def.isReasoning ? 'HIGH' : 'MEDIUM',
+        tier: isPaid ? 'plus' : 'free',
+        contextWindow: `${Math.round((def.contextLength || 128000) / 1000)}K`,
+        allowGuest: true,
+        capabilities: ['Text'],
+        maxInputTokens: def.contextLength || 128000,
+        maxOutputTokens: def.defaultMaxTokens || 4096,
+        defaultDailyTokenLimit: 400000,
+        systemInstruction: '',
+      };
+      idList.push(def.id);
     }
 
-    if (activeModelId && mergedMap[activeModelId]) {
-      idSet.add(activeModelId);
+    // 2) Sunucu kataloğundan gelen ek canlı modeller varsa birleştir
+    if (catalogModels && catalogModels.length > 0) {
+      for (const c of catalogModels) {
+        if (c.enabled === false) continue;
+        if (!isChatCapableCatalogEntry(c)) continue;
+        if (!mergedMap[c.id]) {
+          const converted = catalogEntryToModelConfig(c);
+          if (converted.tier !== 'free' && plusUnlocked) {
+            converted.isLocked = false;
+          }
+          mergedMap[c.id] = converted;
+          idList.push(c.id);
+        }
+      }
     }
 
     return {
-      allModelIds: Array.from(idSet) as LuxoModelId[],
+      allModelIds: idList as LuxoModelId[],
       modelMap: mergedMap,
     };
-  }, [activeModelId, catalogModels, showExtendedCatalog]);
+  }, [catalogModels, providerEnvMap, providerStatus, user?.isUnlockedDev]);
+
+  const selectableModelIds = useMemo(() => {
+    return allModelIds.filter(
+      (id) => showExtendedCatalog || modelMap[id]?.tier === 'free'
+    );
+  }, [allModelIds, modelMap, showExtendedCatalog]);
 
   const effectiveActiveId =
-    allModelIds.includes(activeModelId)
+    selectableModelIds.includes(activeModelId)
       ? activeModelId
-      : allModelIds[0] || PUBLIC_CHAT_MODEL_IDS[0];
+      : selectableModelIds[0] || DEFAULT_WORKING_MODEL_ID;
 
   const currentModel =
-    modelMap[effectiveActiveId] || LUXO_MODELS[DEFAULT_WORKING_MODEL_ID];
-
-  const evaluateAvailability = (modelId: LuxoModelId) => {
-    const m = modelMap[modelId];
-    const cat = catalogMap.get(modelId);
-    if (cat) {
-      if (zeroCostEnabled && !cat.zeroCostAllowed) {
-        return {
-          unlocked: false,
-          provider: m?.provider || (cat.providerId as LuxoModelConfig['provider']),
-          reason: 'zero_cost_blocked' as const,
-          reasonLabelTr: cat.zeroCostReason || 'Zero-Cost Politikası',
-        };
-      }
-      if (!cat.executable) {
-        return {
-          unlocked: false,
-          provider: m?.provider || (cat.providerId as LuxoModelConfig['provider']),
-          reason: 'provider_unconfigured' as const,
-          reasonLabelTr: 'API Anahtarı Gerekli',
-        };
-      }
-      return {
-        unlocked: true,
-        provider: m?.provider || (cat.providerId as LuxoModelConfig['provider']),
-        reason: 'ok' as const,
-        reasonLabelTr:
-          cat.pricingStatus === 'FREE' || cat.pricingStatus === 'FREE_TIER'
-            ? 'Free · Hazır'
-            : 'API Hazır',
-      };
-    }
-    const baseAvail = isModelExecutableWithProviders(
-      modelId,
-      providerStatus,
-      user,
-      m?.allowGuest !== false
-    );
-    if (baseAvail.unlocked && zeroCostEnabled && m) {
-      const isFreeProvider = m.provider === 'google' || m.provider === 'luxo' || m.provider === 'local' || m.id.endsWith(':free');
-      if (!isFreeProvider) {
-        return {
-          ...baseAvail,
-          unlocked: false,
-          reason: 'zero_cost_blocked' as const,
-          reasonLabelTr: 'Zero-Cost Politikası',
-        };
-      }
-    }
-    return baseAvail;
-  };
-
-  const currentAvailability = evaluateAvailability(currentModel.id);
+    modelMap[effectiveActiveId] ||
+    Object.values(modelMap)[0] ||
+    LUXO_MODELS[DEFAULT_WORKING_MODEL_ID];
 
   const visibleCategories = useMemo(() => {
-    const presentCats = new Set(
-      allModelIds.map((id) => modelMap[id]?.category).filter(Boolean)
+    const presentCats = Array.from(
+      new Set<string>(
+        allModelIds
+          .filter((id) => showExtendedCatalog || modelMap[id]?.tier === 'free')
+          .map((id) => modelMap[id]?.category)
+          .filter(Boolean)
+      )
     );
-    return LUXO_MODEL_CATEGORIES.filter(
-      (cat) => cat === 'Tümü' || presentCats.has(cat as LuxoModelCategory)
-    );
-  }, [allModelIds, modelMap]);
+    return ['Tümü', ...presentCats] as CategoryFilterValue[];
+  }, [allModelIds, modelMap, showExtendedCatalog]);
 
-  const { activeModels, lockedModels, totalUnlockedCount } = useMemo(() => {
+  const quickPickIds = useMemo(() => {
+    const plusUnlocked = Boolean(user?.isUnlockedDev);
+    return allModelIds
+      .filter((id) => {
+        const m = modelMap[id];
+        return m && (m.tier === 'free' || (showExtendedCatalog && plusUnlocked));
+      })
+      .slice(0, 4);
+  }, [allModelIds, modelMap, showExtendedCatalog, user?.isUnlockedDev]);
+
+  const activeModels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const active: { model: LuxoModelConfig; reasonLabelTr: string }[] = [];
-    const locked: {
+    const plusUnlocked = Boolean(user?.isUnlockedDev);
+    const list: {
       model: LuxoModelConfig;
-      reasonLabelTr: string;
-      reason?: string;
+      statusLabel: string;
+      configured: boolean;
+      paidLocked: boolean;
     }[] = [];
-    let unlockedCounter = 0;
 
     for (const id of allModelIds) {
       const m = modelMap[id];
       if (!m) continue;
-      const avail = evaluateAvailability(m.id);
-      if (avail.unlocked) unlockedCounter += 1;
+
+      const isPaid = m.tier !== 'free';
+      // SOHBET PENCERESINDEKI MODELLERDEN KALDIR UCRETLILERI:
+      // When showExtendedCatalog is false, strictly omit all paid models from the chat dropdown!
+      if (isPaid && !showExtendedCatalog) {
+        continue;
+      }
 
       if (categoryFilter !== 'Tümü' && m.category !== categoryFilter) {
         continue;
       }
-      if (availabilityFilter === 'active' && !avail.unlocked) continue;
-      if (availabilityFilter === 'locked' && avail.unlocked) continue;
-
+      const providerLabel = PROVIDER_META[m.provider]?.label || m.provider || '';
       if (q) {
-        const providerLabel = PROVIDER_META[avail.provider]?.label || m.provider || '';
         const matches =
           m.name.toLowerCase().includes(q) ||
           m.id.toLowerCase().includes(q) ||
+          m.sdkBackend.toLowerCase().includes(q) ||
           m.category.toLowerCase().includes(q) ||
           m.tagline.toLowerCase().includes(q) ||
-          providerLabel.toLowerCase().includes(q) ||
-          m.capabilities.some((c) => c.toLowerCase().includes(q));
+          providerLabel.toLowerCase().includes(q);
         if (!matches) continue;
       }
 
-      if (avail.unlocked) {
-        active.push({ model: m, reasonLabelTr: avail.reasonLabelTr });
-      } else {
-        locked.push({
-          model: m,
-          reasonLabelTr: avail.reasonLabelTr,
-          reason: avail.reason,
-        });
-      }
+      const configured = isProviderConfigured(m.provider);
+      const paidLocked = isPaid && !plusUnlocked;
+      const statusLabel = paidLocked
+        ? 'Plus Planı Gerekli'
+        : configured
+          ? 'Canlı & Hazır'
+          : 'Anahtar Eksik';
+      list.push({ model: m, statusLabel, configured, paidLocked });
     }
 
     const favSet = new Set(favoriteModelIds);
     const recentIndex = new Map(recentModelIds.map((id, idx) => [id, idx]));
-    active.sort((a, b) => {
+    list.sort((a, b) => {
+      const aAvail = !a.paidLocked && a.configured;
+      const bAvail = !b.paidLocked && b.configured;
+      if (aAvail !== bAvail) return aAvail ? -1 : 1;
+      if (a.paidLocked !== b.paidLocked) return a.paidLocked ? 1 : -1;
       const aFav = favSet.has(a.model.id) ? 0 : 1;
       const bFav = favSet.has(b.model.id) ? 0 : 1;
       if (aFav !== bFav) return aFav - bFav;
@@ -301,23 +357,17 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
       return 0;
     });
 
-    return {
-      activeModels: active,
-      lockedModels: locked,
-      totalUnlockedCount: unlockedCounter,
-    };
+    return list;
   }, [
     allModelIds,
-    availabilityFilter,
     categoryFilter,
     favoriteModelIds,
     modelMap,
-    providerStatus,
     recentModelIds,
     searchQuery,
-    user,
-    zeroCostEnabled,
-    catalogMap,
+    providerEnvMap,
+    providerStatus,
+    user?.isUnlockedDev,
   ]);
 
   useEffect(() => {
@@ -348,51 +398,128 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
     };
   }, [isOpen]);
 
-  const handleChoose = (modelId: LuxoModelId) => {
-    const avail = evaluateAvailability(modelId);
-    if (!avail.unlocked) {
+  const handleChoose = (modelId: LuxoModelId, paidLocked = false) => {
+    if (paidLocked) {
       setIsOpen(false);
-      if (avail.reason === 'tier_locked' || avail.reason === 'guest_restricted') {
-        onOpenUpgradeModal?.();
-      } else if (onOpenProviderSettings) {
-        onOpenProviderSettings();
-      } else {
-        onOpenExtendedCatalog?.();
-      }
+      onOpenUpgradeModal?.();
       return;
     }
     onSelectModel(modelId);
     setIsOpen(false);
   };
 
+  const handleRunTest = async (e: React.MouseEvent, modelId: string) => {
+    e.stopPropagation();
+    if (!onTestModel) return;
+    setTestResults((prev) => ({
+      ...prev,
+      [modelId]: { testing: true },
+    }));
+    try {
+      const outcome = await onTestModel(modelId);
+      setTestResults((prev) => ({
+        ...prev,
+        [modelId]: { testing: false, result: outcome },
+      }));
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [modelId]: {
+          testing: false,
+          result: {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Test hatası',
+          },
+        },
+      }));
+    }
+  };
+
+  const handleValidateAll = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onValidateModels || validatingAll) return;
+    setValidatingAll(true);
+    setValidationBanner(null);
+    try {
+      const data = await onValidateModels();
+      if (data?.models && Array.isArray(data.models)) {
+        const nextMap: Record<string, { existsUpstream: boolean; note?: string }> = {};
+        let readyCount = 0;
+        for (const row of data.models) {
+          const ok = row.status === 'valid';
+          nextMap[row.id] = {
+            existsUpstream: ok,
+            note: ok
+              ? 'Upstream kataloğunda doğrulandı'
+              : row.error || (row.status === 'unverified' ? 'Anahtar eksik — doğrulanamadı' : 'Upstream kataloğunda bulunamadı'),
+          };
+          if (ok) readyCount += 1;
+        }
+        setUpstreamStatusMap(nextMap);
+        const warningSuffix =
+          Array.isArray(data.warnings) && data.warnings.length > 0
+            ? ` (${data.warnings[0]})`
+            : '';
+        setValidationBanner(
+          `${readyCount}/${data.models.length} model upstream kataloğunda doğrulandı.${warningSuffix}`
+        );
+      } else if (data?.report) {
+        const nextMap: Record<string, { existsUpstream: boolean; note?: string }> = {};
+        let readyCount = 0;
+        for (const row of data.report) {
+          nextMap[row.id] = {
+            existsUpstream: row.existsUpstream,
+            note: row.note,
+          };
+          if (row.existsUpstream) readyCount += 1;
+        }
+        setUpstreamStatusMap(nextMap);
+        setValidationBanner(
+          `${readyCount}/${data.report.length} model upstream kataloğunda doğrulandı.`
+        );
+      } else {
+        setValidationBanner('Doğrulama yanıtı alınamadı.');
+      }
+    } catch {
+      setValidationBanner('Doğrulama isteği başarısız oldu.');
+    } finally {
+      setValidatingAll(false);
+    }
+  };
+
   const renderModelRow = (
     model: LuxoModelConfig,
-    unlocked: boolean,
-    reasonLabelTr: string
+    statusLabel: string,
+    configured: boolean,
+    paidLocked: boolean
   ) => {
     const isSelected = effectiveActiveId === model.id;
     const isFav = favoriteModelIds.includes(model.id);
     const limits = getEffectiveModelTokenLimits(model.id, tokenOverrides);
     const providerMeta = PROVIDER_META[model.provider];
+    const testState = testResults[model.id];
+    const upstreamCheck = upstreamStatusMap[model.id];
+    const isPaidTier = model.tier !== 'free';
 
     return (
-      <button
+      <div
         key={model.id}
-        type="button"
-        role="option"
-        aria-selected={isSelected}
-        aria-disabled={!unlocked}
-        data-testid={`${testIdPrefix}-option-${model.id}`}
-        onClick={() => handleChoose(model.id)}
-        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2.5 text-left transition cursor-pointer ${
+        className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition ${
           isSelected
-            ? 'bg-violet-600/10 dark:bg-violet-500/15 border border-violet-500/40'
-            : unlocked
-            ? 'hover:bg-slate-100/80 dark:hover:bg-[#1e2334] border border-transparent'
-            : 'opacity-70 hover:opacity-100 hover:bg-slate-50 dark:hover:bg-[#171b29] border border-transparent'
+            ? 'bg-stone-100 dark:bg-[#2c2b28] border border-stone-300 dark:border-[#494640]'
+            : paidLocked
+              ? 'opacity-85 hover:bg-amber-50/70 dark:hover:bg-[#2c2923] border border-transparent'
+              : 'hover:bg-stone-100 dark:hover:bg-[#2c2b28] border border-transparent'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <button
+          type="button"
+          role="option"
+          aria-selected={isSelected}
+          data-testid={`${testIdPrefix}-option-${model.id}`}
+          onClick={() => handleChoose(model.id, paidLocked)}
+          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+        >
           <ModelBrandAvatar
             name={model.name}
             logoUrl={model.logoUrl}
@@ -403,33 +530,91 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
           />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+              <span className="text-xs font-semibold text-stone-900 dark:text-[#f3f2ee] truncate">
                 {model.name}
               </span>
+              {isPaidTier ? (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9px] font-bold shrink-0">
+                  {paidLocked && <Lock className="w-2.5 h-2.5" />}
+                  <span>{paidLocked ? 'Ücretli' : 'Plus'}</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold shrink-0">
+                  Ücretsiz
+                </span>
+              )}
               {isFav && (
                 <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
               )}
-              {!unlocked && (
-                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0 truncate">
-                  · {reasonLabelTr}
-                </span>
+              {isSelected && (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               )}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
-              {providerMeta?.shortLabel || model.provider || model.category} ·{' '}
-              {formatTokenCount(limits.maxInputTokens)} bağlam ·{' '}
-              {formatTokenCount(limits.maxOutputTokens)} çıktı
+            <div className="text-[11px] text-stone-500 dark:text-[#9e9b94] truncate tabular-nums flex items-center gap-1">
+              <span>{providerMeta?.shortLabel || model.provider || model.category}</span>
+              <span>·</span>
+              <span
+                className={
+                  paidLocked
+                    ? 'text-amber-600 dark:text-amber-400 font-medium'
+                    : configured
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : 'text-amber-600 dark:text-amber-400'
+                }
+              >
+                {statusLabel}
+              </span>
+              <span>·</span>
+              <span>{formatTokenCount(limits.maxInputTokens)}</span>
             </div>
+            {testState?.result && (
+              <div
+                className={`text-[10px] mt-0.5 truncate font-mono ${
+                  testState.result.ok
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+                title={testState.result.error || ''}
+              >
+                {testState.result.ok
+                  ? `✓ Bağlantı OK (${testState.result.latencyMs ?? 0}ms)`
+                  : `✗ HTTP ${testState.result.statusCode || 500}: ${testState.result.error || 'Hata'}`}
+              </div>
+            )}
+            {upstreamCheck && !testState?.result && (
+              <div
+                className={`text-[10px] mt-0.5 truncate ${
+                  upstreamCheck.existsUpstream
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-stone-400'
+                }`}
+              >
+                {upstreamCheck.note || (upstreamCheck.existsUpstream ? 'Upstream doğrulandı' : 'Doğrulanamadı')}
+              </div>
+            )}
           </div>
-        </div>
-        <div className="shrink-0 flex items-center gap-1.5">
-          {!unlocked ? (
-            <Lock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-          ) : isSelected ? (
-            <Check className="w-4 h-4 text-violet-600 dark:text-violet-400" />
-          ) : null}
-        </div>
-      </button>
+        </button>
+
+        {onTestModel && (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-test-${model.id}`}
+            disabled={Boolean(testState?.testing)}
+            onClick={(e) => void handleRunTest(e, model.id)}
+            aria-label={`${model.name} bağlantısını test et`}
+            title="Canlı API bağlantısını test et"
+            className="shrink-0 px-2 py-1 rounded-lg border border-stone-200 dark:border-[#3c3a35] bg-white dark:bg-[#21201d] hover:bg-stone-50 dark:hover:bg-[#32302c] text-[10px] font-medium text-stone-700 dark:text-stone-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            {testState?.testing ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Activity className="w-3 h-3 text-emerald-500" />
+            )}
+            <span className="hidden sm:inline">Bağlantıyı test et</span>
+            <span className="sm:hidden">Test</span>
+          </button>
+        )}
+      </div>
     );
   };
 
@@ -440,13 +625,15 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
         data-testid={`${testIdPrefix}-btn`}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-label={`Model Seçici: ${currentModel.name}. Aktif ve kilitli modelleri listelemek için tıklayın`}
+        aria-label={`Model Seçici: ${currentModel.name}`}
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`min-h-[40px] sm:min-h-[38px] w-full flex items-center gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800/90 hover:border-violet-500/40 bg-white/80 dark:bg-[#111420] hover:bg-slate-50 dark:hover:bg-[#181c2b] transition cursor-pointer min-w-0 overflow-hidden ${
-          compact
-            ? 'px-2.5 py-1 text-xs sm:text-sm max-w-[225px] sm:max-w-[320px]'
-            : 'px-3 py-1.5 text-sm max-w-[260px] sm:max-w-[340px]'
-        } text-slate-900 dark:text-slate-100 font-semibold`}
+        className={`flex items-center gap-1 sm:gap-1.5 rounded-lg transition cursor-pointer min-w-0 overflow-hidden ${
+          borderless
+            ? 'min-h-[34px] border-0 bg-transparent hover:bg-stone-100 dark:hover:bg-[#2a2926] px-1.5 sm:px-2 py-1 text-[12.5px] sm:text-[13px] font-medium text-stone-600 dark:text-[#b0aca4] hover:text-[#1b1a18] dark:hover:text-[#f3f2ee] max-w-[120px] min-[360px]:max-w-[150px] min-[420px]:max-w-[180px] sm:max-w-[260px]'
+            : compact
+            ? 'min-h-[36px] border border-stone-200 dark:border-[#34322e] hover:border-stone-300 dark:hover:border-[#494640] bg-white dark:bg-[#232220] hover:bg-stone-50 dark:hover:bg-[#2c2b28] px-2.5 py-1 text-xs sm:text-sm max-w-[180px] sm:max-w-[280px] text-[#1b1a18] dark:text-[#f3f2ee] font-medium'
+            : 'min-h-[38px] border border-stone-200 dark:border-[#34322e] hover:border-stone-300 dark:hover:border-[#494640] bg-white dark:bg-[#232220] hover:bg-stone-50 dark:hover:bg-[#2c2b28] px-3 py-1.5 text-sm max-w-[240px] sm:max-w-[320px] text-[#1b1a18] dark:text-[#f3f2ee] font-medium'
+        }`}
       >
         <ModelBrandAvatar
           name={currentModel.name}
@@ -454,222 +641,228 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
           provider={currentModel.provider}
           modelId={currentModel.id}
           accentColor={currentModel.accentColor}
-          sizeClass="w-5 h-5 rounded-md"
+          sizeClass="w-4 h-4 rounded-sm"
         />
         <span className="truncate">
           {labelPrefix ? `${labelPrefix} ` : ''}
           {currentModel.name}
         </span>
-        {!currentAvailability.unlocked ? (
-          <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-        ) : (
-          <span className="hidden md:inline text-[11px] font-normal text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
-            {totalUnlockedCount} Hazır
-          </span>
-        )}
         <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-150 ${
+          className={`w-3.5 h-3.5 opacity-70 shrink-0 transition-transform duration-150 ${
             isOpen ? 'rotate-180' : ''
           }`}
         />
       </button>
 
-      {isOpen && (
-        <div
-          role="listbox"
-          aria-label="Seçilebilir ve Kilitli Yapay Zeka Modelleri"
-          data-testid={`${testIdPrefix}-menu`}
-          className="fixed sm:absolute left-2 right-2 sm:left-0 sm:right-auto top-14 sm:top-full sm:mt-1.5 z-50 sm:w-[460px] bg-white dark:bg-[#111420] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col max-h-[78vh] overflow-hidden"
-        >
-          <div className="p-3 border-b border-slate-100 dark:border-slate-800/90 space-y-2.5 shrink-0">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                Model Seçimi ·{' '}
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  {totalUnlockedCount} Aktif
-                </span>{' '}
-                <span className="text-slate-400">/ {allModelIds.length} Katalog</span>
-                {zeroCostEnabled && (
-                  <span className="text-violet-600 dark:text-violet-400"> · Zero-Cost</span>
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -6, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.985 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            role="listbox"
+            aria-label="Yapay Zeka Modelleri"
+            data-testid={`${testIdPrefix}-menu`}
+            className={`fixed sm:absolute left-2 right-2 z-[55] sm:w-[460px] bg-white dark:bg-[#232220] border border-stone-200 dark:border-[#34322e] rounded-2xl shadow-2xl flex flex-col max-h-[min(74vh,calc(100dvh-5.5rem))] overflow-hidden ${
+              openUpward
+                ? 'bottom-16 sm:bottom-full sm:top-auto sm:left-auto sm:right-0 sm:mb-1.5 sm:mt-0 origin-bottom-right'
+                : 'top-14 sm:top-full sm:left-0 sm:right-auto sm:mt-1.5 origin-top-left'
+            }`}
+          >
+            <div className="p-3 border-b border-stone-100 dark:border-[#34322e] space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-stone-900 dark:text-[#f3f2ee] tabular-nums flex items-center gap-1.5">
+                  <span>Modeller</span>
+                  <span className="text-stone-400 dark:text-[#9e9b94] font-normal">
+                    ({activeModels.length} {showExtendedCatalog ? 'model' : 'ücretsiz model'})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onValidateModels && (
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-validate-all-btn`}
+                      disabled={validatingAll}
+                      onClick={(e) => void handleValidateAll(e)}
+                      className="px-2 py-1 rounded-lg bg-stone-100 dark:bg-[#2c2b28] hover:bg-stone-200 dark:hover:bg-[#383632] text-[11px] font-medium text-stone-700 dark:text-stone-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      {validatingAll && (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      )}
+                      <span>Doğrula</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsOpen(false)}
+                    aria-label="Model seçiciyi kapat"
+                    className="w-6 h-6 rounded-lg flex items-center justify-center text-stone-400 hover:text-stone-800 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-[#2c2b28] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {validationBanner && (
+                <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-[#1b1a18] border border-stone-200 dark:border-[#34322e] text-stone-700 dark:text-stone-300">
+                  {validationBanner}
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  data-testid={`${testIdPrefix}-search`}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Gemini, OpenRouter, UnoRouter ara..."
+                  aria-label="Model listesinde ara"
+                  className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-stone-100 dark:bg-[#1b1a18] border border-stone-200 dark:border-[#34322e] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-hidden focus:border-stone-400 dark:focus:border-stone-500"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Model aramasını temizle"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                aria-label="Model seçiciyi kapat"
-                className="w-6 h-6 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                data-testid={`${testIdPrefix}-search`}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Model, sağlayıcı veya özellik ara..."
-                aria-label="Model listesinde ara"
-                className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0b0d14] border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:border-violet-500"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Model aramasını temizle"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+              {!searchQuery && categoryFilter === 'Tümü' && quickPickIds.length > 1 && (
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {quickPickIds.map((fId) => {
+                    const fm = modelMap[fId];
+                    if (!fm) return null;
+                    const active = effectiveActiveId === fId;
+                    return (
+                      <button
+                        key={fId}
+                        type="button"
+                        onClick={() => handleChoose(fId)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+                          active
+                            ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
+                            : 'bg-stone-100 dark:bg-[#2c2b28] text-stone-700 dark:text-stone-200 hover:bg-stone-200 dark:hover:bg-[#383632]'
+                        }`}
+                      >
+                        <ModelBrandAvatar
+                          name={fm.name}
+                          logoUrl={fm.logoUrl}
+                          provider={fm.provider}
+                          modelId={fm.id}
+                          accentColor={fm.accentColor}
+                          sizeClass="w-3.5 h-3.5 rounded-sm"
+                        />
+                        <span>{fm.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {visibleCategories.length > 2 && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[10px] text-stone-500 dark:text-[#9e9b94] truncate">
+                    Gemini: {isProviderConfigured('gemini') ? 'Hazır' : 'Eksik'} ·
+                    OpenRouter: {isProviderConfigured('openrouter') ? 'Hazır' : 'Eksik'} ·
+                    UnoRouter: {isProviderConfigured('unorouter') ? 'Hazır' : 'Eksik'}
+                  </div>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) =>
+                      setCategoryFilter(e.target.value as CategoryFilterValue)
+                    }
+                    aria-label="Sağlayıcı Kategorisi Filtresi"
+                    className="px-2 py-1 rounded-lg bg-stone-100 dark:bg-[#2c2b28] text-[11px] font-medium text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-[#34322e] focus:outline-hidden cursor-pointer max-w-[160px] truncate"
+                  >
+                    {visibleCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
             </div>
 
-            {!searchQuery && categoryFilter === 'Tümü' && (
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                {FLAGSHIP_QUICK_IDS.map((fId) => {
-                  const fm = modelMap[fId];
-                  if (!fm) return null;
-                  const avail = evaluateAvailability(fId);
-                  const active = effectiveActiveId === fId;
-                  return (
-                    <button
-                      key={fId}
-                      type="button"
-                      onClick={() => handleChoose(fId)}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
-                        active
-                          ? 'bg-violet-600 text-white'
-                          : avail.unlocked
-                          ? 'bg-slate-100 dark:bg-[#181c2b] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-[#21263a]'
-                          : 'bg-slate-100/60 dark:bg-[#141825] text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                      }`}
-                    >
-                      <ModelBrandAvatar
-                        name={fm.name}
-                        logoUrl={fm.logoUrl}
-                        provider={fm.provider}
-                        modelId={fm.id}
-                        accentColor={fm.accentColor}
-                        sizeClass="w-3.5 h-3.5 rounded-sm"
-                      />
-                      <span>
-                        {fm.name
-                          .replace('Google ', '')
-                          .replace('OpenAI ', '')
-                          .replace('Anthropic ', '')}
-                      </span>
-                      {!avail.unlocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {activeModels.length > 0 ? (
+                <div data-testid={`${testIdPrefix}-active-group`} className="space-y-1">
+                  {activeModels.map((entry) =>
+                    renderModelRow(
+                      entry.model,
+                      entry.statusLabel,
+                      entry.configured,
+                      entry.paidLocked
+                    )
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-stone-500 text-center py-6">
+                  {`“${searchQuery}” ile eşleşen model bulunamadı.`}
+                </p>
+              )}
+            </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'all', label: 'Tümü' },
-                    { id: 'active', label: 'Aktif (API Hazır)' },
-                    { id: 'locked', label: 'Kilitli' },
-                  ] as const
-                ).map((tab) => (
+            {(onOpenProviderSettings || onOpenExtendedCatalog) && (
+              <div className="p-2 border-t border-stone-100 dark:border-[#34322e] bg-stone-50/80 dark:bg-[#1b1a18] shrink-0 flex flex-col gap-1.5">
+                {!showExtendedCatalog && (
                   <button
-                    key={tab.id}
                     type="button"
-                    data-testid={`${testIdPrefix}-filter-${tab.id}`}
-                    onClick={() => setAvailabilityFilter(tab.id)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition ${
-                      availabilityFilter === tab.id
-                        ? 'bg-violet-600 text-white'
-                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#181c2b]'
-                    }`}
+                    data-testid={`${testIdPrefix}-open-extended-settings-btn`}
+                    onClick={() => {
+                      setIsOpen(false);
+                      if (onOpenExtendedCatalog) {
+                        onOpenExtendedCatalog();
+                      } else if (onOpenProviderSettings) {
+                        onOpenProviderSettings();
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2 transition cursor-pointer"
                   >
-                    {tab.label}
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Lock className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                      <span className="truncate">
+                        Ücretli &amp; Diğer Modelleri Ayarlardan Aç
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-bold shrink-0">Ayarlar →</span>
                   </button>
-                ))}
-              </div>
-              <select
-                value={categoryFilter}
-                onChange={(e) =>
-                  setCategoryFilter(e.target.value as 'Tümü' | LuxoModelCategory)
-                }
-                aria-label="Sağlayıcı Kategorisi Filtresi"
-                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#181c2b] text-[11px] font-medium text-slate-700 dark:text-slate-300 border border-slate-200/70 dark:border-slate-800 focus:outline-hidden cursor-pointer max-w-[140px] truncate"
-              >
-                {visibleCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-2 space-y-3">
-            {activeModels.length > 0 && (
-              <div data-testid={`${testIdPrefix}-active-group`} className="space-y-0.5">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
-                  <span>Aktif Modeller (API Hazır)</span>
-                  <span className="tabular-nums">{activeModels.length}</span>
-                </div>
-                {activeModels.map((entry) =>
-                  renderModelRow(entry.model, true, entry.reasonLabelTr)
                 )}
-              </div>
-            )}
-
-            {lockedModels.length > 0 && (
-              <div data-testid={`${testIdPrefix}-locked-group`} className="space-y-0.5">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center justify-between">
-                  <span>Kilitli Modeller (API / Politika Kilidi)</span>
-                  <span className="tabular-nums">{lockedModels.length}</span>
-                </div>
-                {lockedModels.map((entry) =>
-                  renderModelRow(entry.model, false, entry.reasonLabelTr)
-                )}
-              </div>
-            )}
-
-            {activeModels.length === 0 && lockedModels.length === 0 && (
-              <p className="text-xs text-slate-500 text-center py-6">
-                &ldquo;{searchQuery}&rdquo; ile eşleşen model bulunamadı.
-              </p>
-            )}
-          </div>
-
-          {(onOpenProviderSettings || onOpenExtendedCatalog) && (
-            <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0b0d14] shrink-0 flex items-center gap-2">
-              <button
-                type="button"
-                data-testid={`${testIdPrefix}-extended-settings-btn`}
-                onClick={() => {
-                  setIsOpen(false);
-                  if (onOpenProviderSettings) {
-                    onOpenProviderSettings();
-                  } else {
-                    onOpenExtendedCatalog?.();
-                  }
-                }}
-                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#181c2b] hover:bg-slate-100 dark:hover:bg-[#1e2334] border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 transition cursor-pointer"
-              >
-                <span className="flex items-center gap-1.5 truncate">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                  <span className="truncate">
-                    API Durumu, Token Limitleri &amp; Katalog ({EXTENDED_CATALOG_MODEL_IDS.length} Ek Model)
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-extended-settings-btn`}
+                  onClick={() => {
+                    setIsOpen(false);
+                    if (onOpenProviderSettings) {
+                      onOpenProviderSettings();
+                    } else {
+                      onOpenExtendedCatalog?.();
+                    }
+                  }}
+                  className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-[#232220] hover:bg-stone-100 dark:hover:bg-[#2c2b28] border border-stone-200 dark:border-[#34322e] text-[11px] font-medium text-stone-700 dark:text-stone-300 flex items-center justify-between gap-2 transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <SlidersHorizontal className="w-3 h-3 text-stone-500 shrink-0" />
+                    <span className="truncate">
+                      API Bağlantı Durumu &amp; Token Ayarları
+                    </span>
                   </span>
-                </span>
-                <span className="text-[11px] font-semibold text-violet-600 dark:text-violet-400 shrink-0">
-                  Ayarlar →
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                  <span className="text-[10px] font-semibold text-stone-500 dark:text-stone-400 shrink-0">
+                    Durum →
+                  </span>
+                </button>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

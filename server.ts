@@ -95,6 +95,7 @@ import type {
 } from './src/types/luxo.ts';
 import {
   clampMaxOutputTokens,
+  DEFAULT_WORKING_MODEL_ID,
   estimateTextTokens,
   getModelTokenSpec,
   isModelExecutableWithProviders,
@@ -158,11 +159,22 @@ import {
   checkRateLimit,
   deleteCustomModel,
   deleteCustomProvider,
+  ensureFreeLlmFreshSync,
+  ensureProvidersVerifiedFresh,
+  ensureUnoRouterFreshSync,
+  executeFreeLlmImageGeneration,
   executeMultiProviderChat,
+  executeUnoRouterImageGeneration,
   getAllPlatformProviders,
   getExpandedProviderConnectionStatus,
+  getFreeLlmStatusSnapshot,
+  getLastDiagnosticReport,
+  getLiveVerificationDebugSummary,
   getServerUnifiedCatalog,
   getTodayZeroCostRequestCount,
+  getUnoRouterStatusSnapshot,
+  getVerifiedGoogleFallbackUpstreams,
+  hasUnoRouterConfigured,
   incrementPlatformUsageStats,
   ingestKnowledgeDocument,
   persistPlatformState,
@@ -170,11 +182,16 @@ import {
   queryKnowledgeBaseRag,
   rejectDiscoveredCandidate,
   requireVerifiedAdminRequest,
+  runLiveModelDiagnostics,
   runLiveModelDiscovery,
   setPlatformModelEnabled,
+  syncAndVerifyUnoRouterModels,
+  syncFreeLlmModels,
   upsertCustomModel,
   upsertCustomProvider,
+  verifyAllConfiguredProviders,
 } from './src/server/luxoPlatformEngine.ts';
+import { extractGeminiPartsTextAndThoughts } from './src/utils/diagnosticsLogic.ts';
 import { listAllLogoEntries } from './src/utils/logoRegistry.ts';
 import {
   isValidSecretEnvVarName,
@@ -184,6 +201,22 @@ import type {
   CatalogModelEntry,
   ModelPricingTierStatus,
 } from './src/types/luxo.ts';
+import {
+  streamChat,
+  getEnvStatus,
+  validateConfiguredModels,
+  testModelConnection,
+  ProviderApiError,
+  formatTurkishProviderError,
+} from './src/server/providerAdapters.ts';
+import type { ChatMessagePayload } from './src/server/providerAdapters.ts';
+import {
+  ALL_MODELS_CONFIG,
+  DEFAULT_MODEL_ID,
+  DEFAULT_SYSTEM_INSTRUCTION,
+  getModelById,
+  PROVIDER_CONFIGS,
+} from './src/config/models.ts';
 
 dotenv.config();
 
@@ -217,19 +250,7 @@ const SOCIAL_STATE_FILE = '/tmp/luxo_social_platform_state.json';
 let tunnelSpawnInProgress = false;
 let lastVerifiedTunnelAt = 0;
 
-interface CachedChatEntry {
-  text: string;
-  thinkingSteps: string[];
-  citations?: CitationItem[];
-  followUpSuggestions: string[];
-  routedModelId: LuxoModelId;
-  generation: number;
-  createdAt: number;
-}
-
-const chatResponseCache = new Map<string, CachedChatEntry>();
-let chatCacheHitCount = 0;
-let chatCacheTotalRequests = 0;
+// Static response caching disabled: every prompt always hits the selected live upstream model.
 
 function loadServerEvolutionState(): SelfEvolutionState {
   try {
@@ -523,7 +544,9 @@ function getAiClient(): GoogleGenAI | null {
   }
   return new GoogleGenAI({
     apiKey,
+    apiVersion: 'v1beta',
     httpOptions: {
+      apiVersion: 'v1beta',
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -715,7 +738,7 @@ function recordSdkModelFailure(modelName: string, err: unknown): void {
     sdkModelCooldownMap.set(modelName, Date.now() + 5_000);
     return;
   }
-  if (modelName === 'gemini-3.1-flash-lite' || modelName === 'gemini-2.5-flash') {
+  if (modelName === 'gemini-3.1-flash-lite' || modelName === 'gemini-3.5-flash-lite') {
     sdkModelCooldownMap.set(modelName, Date.now() + 12_000);
     return;
   }
@@ -741,41 +764,135 @@ function getProviderConnectionStatus(): ProviderConnectionStatusMap {
   return getExpandedProviderConnectionStatus();
 }
 
+function isGemini4Model(modelName: string): boolean {
+  return (
+    modelName === 'gemini-4-argon' ||
+    modelName === 'gemini-4-carbon' ||
+    modelName === 'gemini-4-hydrogen' ||
+    modelName === 'gemini-4-neon'
+  );
+}
+
+function resolveInteractionThinkingLevel(
+  modelName: string,
+  deepMode: boolean,
+  reasoningLevel: 'fast' | 'balanced' | 'deep',
+  modelDefaultLevel: 'LOW' | 'MEDIUM' | 'HIGH'
+): 'low' | 'medium' | 'high' | 'xhigh' {
+  if (reasoningLevel === 'fast' && !deepMode) {
+    return 'low';
+  }
+  if (
+    (deepMode || reasoningLevel === 'deep') &&
+    (modelName === 'gemini-4-hydrogen' || modelName === 'gemini-4-neon')
+  ) {
+    return 'xhigh';
+  }
+  if (deepMode || reasoningLevel === 'deep' || modelDefaultLevel === 'HIGH') {
+    return 'high';
+  }
+  return 'medium';
+}
+
+function buildInteractionsInputSteps(
+  messages: {
+    role: string;
+    content: string;
+    inlineAttachment?: InlineAttachmentPayload;
+  }[]
+) {
+  return messages.map((m) => {
+    const contentBlocks: Record<string, unknown>[] = [];
+    if (
+      m.inlineAttachment?.data &&
+      m.inlineAttachment?.mimeType &&
+      m.role !== 'assistant'
+    ) {
+      const mime = m.inlineAttachment.mimeType;
+      if (mime.startsWith('image/')) {
+        contentBlocks.push({
+          type: 'image',
+          data: m.inlineAttachment.data,
+          mime_type: mime,
+        });
+      } else if (mime.startsWith('audio/')) {
+        contentBlocks.push({
+          type: 'audio',
+          data: m.inlineAttachment.data,
+          mime_type: mime,
+        });
+      } else if (mime.startsWith('video/')) {
+        contentBlocks.push({
+          type: 'video',
+          data: m.inlineAttachment.data,
+          mime_type: mime,
+        });
+      } else if (mime === 'application/pdf') {
+        contentBlocks.push({
+          type: 'document',
+          data: m.inlineAttachment.data,
+          mime_type: mime,
+        });
+      }
+    }
+    contentBlocks.push({
+      type: 'text',
+      text: m.content || 'İçeriği incele ve analiz et.',
+    });
+    return {
+      type: m.role === 'assistant' ? ('model_output' as const) : ('user_input' as const),
+      content: contentBlocks,
+    };
+  });
+}
+
+function formatGeminiApiErrorMessage(err: unknown, modelName: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(raw)) {
+    return `${modelName} çağrısı yetkilendirilemedi. Lütfen AI Studio'da Settings > Secrets bölümünden geçerli bir GEMINI_API_KEY tanımlı olduğunu doğrulayın.`;
+  }
+  if (/RESOURCE_EXHAUSTED|429|Free Tier|limit: 0|quota/i.test(raw)) {
+    return `${modelName} için API kota/faturalandırma limiti aşıldı veya ücretli anahtar gerekiyor (${raw.slice(0, 160)}).`;
+  }
+  if (/AbortError|TimeoutError|timed out/i.test(raw)) {
+    return `${modelName} yanıt süresi aşıma uğradı. Lütfen tekrar deneyin.`;
+  }
+  return `${modelName} API hatası: ${raw ? raw.slice(0, 220) : 'Beklenmeyen sunucu hatası'}`;
+}
+
+function getHealthyGoogleFallbackOrder(): string[] {
+  const verified = getVerifiedGoogleFallbackUpstreams();
+  const base =
+    verified.length > 0
+      ? verified
+      : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  const healthy = base.filter((m) => isSdkModelHealthy(m));
+  return healthy.length > 0 ? healthy : base;
+}
+
 function resolveCandidateModels(
   modelId: string,
-  canTryPaid: boolean,
+  _canTryPaid: boolean,
   preferredUpstreamId?: string
 ): string[] {
   const knownSpec = modelId in LUXO_MODELS ? getModelTokenSpec(modelId as LuxoModelId) : null;
   const preferred = preferredUpstreamId || knownSpec?.upstreamModelId || modelId;
-  const zeroCostActive = platformState.zeroCostPolicy.enabled || !canTryPaid;
-  let rawOrder: string[];
-
-  if (preferred === 'gemini-3.1-flash-lite' || modelId === 'luxo-flash') {
-    rawOrder = zeroCostActive
-      ? ['gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
-      : ['gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-2.5-flash-lite'];
-  } else if (preferred === 'gemini-flash-latest' || preferred === 'gemini-2.5-flash') {
-    rawOrder = zeroCostActive
-      ? ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']
-      : ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash-lite'];
-  } else if (preferred === 'gemini-2.5-flash-lite') {
-    rawOrder = ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
-  } else if (preferred.startsWith('gemma-')) {
-    rawOrder = [preferred, 'gemini-2.5-flash', 'gemini-3.1-flash-lite'];
-  } else {
-    rawOrder = zeroCostActive
-      ? ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']
-      : ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'];
-  }
-
+  const verifiedOrder = getVerifiedGoogleFallbackUpstreams();
+  const rawOrder = Array.from(
+    new Set(
+      [
+        preferred && preferred !== 'luxo-auto-router' ? preferred : '',
+        ...verifiedOrder,
+      ].filter(Boolean)
+    )
+  );
   const healthy = rawOrder.filter((m) => isSdkModelHealthy(m));
   if (healthy.length > 0) {
     return healthy;
   }
-  return zeroCostActive
-    ? ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']
-    : ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  return verifiedOrder.length > 0
+    ? verifiedOrder
+    : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
 }
 
 interface ThirdPartyChatExecutionResult {
@@ -882,7 +999,7 @@ async function executeThirdPartyProviderChat(params: {
     targetUpstreamModel = spec.openRouterModelId;
     extraHeaders['HTTP-Referer'] =
       process.env.APP_URL || 'https://luxo.ai';
-    extraHeaders['X-Title'] = 'Luxo AI';
+    extraHeaders['X-Title'] = 'Theo AI';
   } else if (directProvider === 'openai' && providers.openai) {
     endpoint = 'https://api.openai.com/v1/chat/completions';
     bearerKey = String(process.env.OPENAI_API_KEY || '').trim();
@@ -1138,8 +1255,10 @@ function buildGeminiContents(
     role: string;
     content: string;
     inlineAttachment?: InlineAttachmentPayload;
-  }[]
+  }[],
+  inlineSystemInstruction?: string
 ) {
+  let injectedSystem = false;
   return messages.map((m) => {
     const parts: (
       | { text: string }
@@ -1157,7 +1276,12 @@ function buildGeminiContents(
         },
       });
     }
-    parts.push({ text: m.content || 'İçeriği incele ve analiz et.' });
+    let textContent = m.content || 'İçeriği incele ve analiz et.';
+    if (inlineSystemInstruction && !injectedSystem && m.role !== 'assistant') {
+      injectedSystem = true;
+      textContent = `${inlineSystemInstruction}\n\n---\n\n${textContent}`;
+    }
+    parts.push({ text: textContent });
     return {
       role: m.role === 'assistant' ? 'model' : 'user',
       parts,
@@ -1316,7 +1440,87 @@ async function startServer() {
     res.status(200).json(buildWebAppManifest());
   });
 
-  app.get('/api/providers/status', (_req, res) => {
+  app.get('/api/freellm/status', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      ...getFreeLlmStatusSnapshot(),
+    });
+  });
+
+  app.post('/api/freellm/sync', async (req, res) => {
+    if (!checkRateLimit(req, res, 'freellm_sync', 15)) return;
+    const force = req.body?.force !== false;
+    const result = await syncFreeLlmModels({ force });
+    const catalog = getServerUnifiedCatalog();
+    const freeLlmModels = catalog.filter((m) => m.providerId === 'freellm');
+    if (!result.configured) {
+      return res.status(400).json({
+        ...result,
+        models: freeLlmModels,
+      });
+    }
+    return res.status(result.ok ? 200 : 502).json({
+      ...result,
+      models: freeLlmModels,
+    });
+  });
+
+  app.get('/api/unorouter/status', (_req, res) => {
+    res.status(200).json({
+      ...getUnoRouterStatusSnapshot(),
+    });
+  });
+
+  app.post('/api/unorouter/sync', async (req, res) => {
+    if (!checkRateLimit(req, res, 'unorouter_sync', 10)) return;
+    const force = req.body?.force !== false;
+    const probeAll = req.body?.probeAll !== false;
+    const result = await syncAndVerifyUnoRouterModels({ force, probeAll });
+    const catalog = getServerUnifiedCatalog();
+    const unoModels = catalog.filter((m) => m.providerId === 'unorouter');
+    if (!result.configured) {
+      return res.status(400).json({
+        ...result,
+        models: unoModels,
+      });
+    }
+    return res.status(result.ok ? 200 : 502).json({
+      ...result,
+      models: unoModels,
+    });
+  });
+
+  app.post('/api/unorouter/probe-model', async (req, res) => {
+    if (!checkRateLimit(req, res, 'unorouter_probe_one', 30)) return;
+    const rawId = String(req.body?.modelId || '').trim();
+    if (!rawId) {
+      return res.status(400).json({ ok: false, error: 'modelId required' });
+    }
+    const {
+      getUnoRouterApiKey,
+      getUnoRouterBaseUrls,
+      probeSingleUnoRouterModel,
+    } = await import('./src/server/luxoPlatformEngine.ts');
+    const apiKey = getUnoRouterApiKey();
+    const urls = getUnoRouterBaseUrls();
+    if (!apiKey || !urls.valid) {
+      return res.status(400).json({ ok: false, error: 'UnoRouter not configured' });
+    }
+    const [cand] = (await import('./src/utils/discoveryEngine.ts')).normalizeUnoRouterModelsPayload(
+      [{ id: rawId }]
+    );
+    const probe = await probeSingleUnoRouterModel({
+      candidate: cand,
+      apiKey,
+      chatEndpoint: urls.chatCompletionsEndpoint!,
+      imagesEndpoint: urls.imagesGenerationsEndpoint!,
+      embeddingsEndpoint: urls.embeddingsEndpoint!,
+    });
+    return res.status(200).json({ ok: probe.passed, upstreamModelId: rawId, ...probe });
+  });
+
+  app.get('/api/providers/status', async (_req, res) => {
+    await ensureProvidersVerifiedFresh();
     const providers = getExpandedProviderConnectionStatus();
     const catalog = getServerUnifiedCatalog();
     const unlockedModelIds = catalog
@@ -1331,28 +1535,138 @@ async function startServer() {
       lockedModelCount: catalog.length - unlockedModelIds.length,
       totalModelCount: catalog.length,
       zeroCostModeEnabled: platformState.zeroCostPolicy.enabled,
+      verification: getLiveVerificationDebugSummary(),
     });
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    await ensureProvidersVerifiedFresh();
+    const env = getEnvStatus();
     const publicUrl = readPersistedTunnelUrl();
     const providers = getExpandedProviderConnectionStatus();
     const catalog = getServerUnifiedCatalog();
-    const liveApiReady = Boolean(getAiClient());
+    const liveApiReady = Boolean(env.gemini || env.openrouter || env.unorouter);
     res.status(200).json({
       ok: true,
-      service: 'luxo-ai-studio',
-      modelCount: catalog.length,
+      service: 'theo-ai-studio',
+      env: {
+        GEMINI_API_KEY: env.GEMINI_API_KEY,
+        OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+        UNOROUTER_API_KEY: env.UNOROUTER_API_KEY,
+      },
+      modelCount: ALL_MODELS_CONFIG.length,
+      catalogModelCount: catalog.length,
       executableModelCount: catalog.filter((m) => m.executable).length,
       zeroCostModeEnabled: platformState.zeroCostPolicy.enabled,
       liveApiReady,
       providers,
-      engineMode: liveApiReady ? 'live-gemini-api' : 'local-synthesis',
-      sdkErrors: Object.fromEntries(sdkModelLastErrorMap.entries()),
+      verification: getLiveVerificationDebugSummary(),
+      freellm: getFreeLlmStatusSnapshot(),
+      unorouter: getUnoRouterStatusSnapshot(),
+      engineMode: env.gemini
+        ? 'live-gemini-api'
+        : env.openrouter
+          ? 'live-openrouter-api'
+          : env.unorouter
+            ? 'live-unorouter-api'
+            : 'offline-no-verified-api',
       collabRooms: collabRooms.size,
       publicUrl: publicUrl || null,
-      cacheHits: chatCacheHitCount,
+      cacheHits: 0,
       uptimeSec: Math.round(process.uptime()),
+    });
+  });
+
+  app.get('/api/models', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const env = getEnvStatus();
+    res.status(200).json({
+      ok: true,
+      defaultModelId: DEFAULT_MODEL_ID,
+      env: {
+        GEMINI_API_KEY: env.GEMINI_API_KEY,
+        OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
+        UNOROUTER_API_KEY: env.UNOROUTER_API_KEY,
+      },
+      providers: {
+        gemini: {
+          id: 'gemini',
+          name: PROVIDER_CONFIGS.gemini.name,
+          baseUrl: PROVIDER_CONFIGS.gemini.baseUrl,
+          secretEnvName: PROVIDER_CONFIGS.gemini.secretEnvName,
+          connected: env.gemini,
+        },
+        openrouter: {
+          id: 'openrouter',
+          name: PROVIDER_CONFIGS.openrouter.name,
+          baseUrl: PROVIDER_CONFIGS.openrouter.baseUrl,
+          secretEnvName: PROVIDER_CONFIGS.openrouter.secretEnvName,
+          connected: env.openrouter,
+        },
+        unorouter: {
+          id: 'unorouter',
+          name: PROVIDER_CONFIGS.unorouter.name,
+          baseUrl: PROVIDER_CONFIGS.unorouter.baseUrl,
+          secretEnvName: PROVIDER_CONFIGS.unorouter.secretEnvName,
+          connected: env.unorouter,
+        },
+      },
+      models: ALL_MODELS_CONFIG,
+    });
+  });
+
+  app.get('/api/models/validate', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const report = await validateConfiguredModels();
+    res.status(200).json({
+      ok: true,
+      ...report,
+    });
+  });
+
+  app.post('/api/models/test', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const requestedModel = String(
+      req.body?.modelId || req.body?.model || DEFAULT_MODEL_ID
+    ).trim();
+    if (!requestedModel) {
+      return res.status(400).json({
+        ok: false,
+        statusCode: 400,
+        error: 'Test edilecek model kimliği belirtilmedi.',
+      });
+    }
+    const result = await testModelConnection(requestedModel);
+    const httpStatus = result.ok
+      ? 200
+      : result.statusCode >= 400 && result.statusCode < 600
+        ? result.statusCode
+        : 502;
+    return res.status(httpStatus).json(result);
+  });
+
+  app.get('/api/diagnostics/models', async (_req, res) => {
+    await ensureProvidersVerifiedFresh();
+    const providers = getExpandedProviderConnectionStatus();
+    const catalog = getServerUnifiedCatalog();
+    const executableModels = catalog.filter((m) => m.executable);
+    res.status(200).json({
+      ok: true,
+      report: getLastDiagnosticReport(),
+      providers,
+      verification: getLiveVerificationDebugSummary(),
+      executableModelCount: executableModels.length,
+      totalModelCount: catalog.length,
+    });
+  });
+
+  app.post('/api/diagnostics/run', async (req, res) => {
+    const forceVerify = req.body?.forceVerify !== false;
+    const report = await runLiveModelDiagnostics({ forceVerify });
+    res.status(200).json({
+      ok: true,
+      report,
     });
   });
 
@@ -1479,12 +1793,9 @@ async function startServer() {
         totalBrotliKb: Math.round((totalBrotliBytes / 1024) * 10) / 10,
         overallSavingsPct,
         bundleChunks: bundleChunks.slice(0, 8),
-        aiCacheEntries: chatResponseCache.size,
-        aiCacheHits: chatCacheHitCount,
-        aiCacheHitRatioPct:
-          chatCacheTotalRequests > 0
-            ? Math.round((chatCacheHitCount / chatCacheTotalRequests) * 1000) / 10
-            : 0,
+        aiCacheEntries: 0,
+        aiCacheHits: 0,
+        aiCacheHitRatioPct: 0,
       },
       security: {
         score: 98,
@@ -1517,12 +1828,15 @@ async function startServer() {
     const ai = getAiClient();
     if (ai) {
       try {
+        const seoModel = getHealthyGoogleFallbackOrder()[0];
         const resp = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: seoModel,
           contents: `Konu: "${cleanTopic}"\nHedef URL: ${safeTargetUrl}\n\nBu web sayfası için Google arama sonuçlarında maksimum tıklama oranı (CTR) sağlayacak Türkçe SEO meta paketi üret:\n1. metaTitle: 35–58 karakter arasında, marka ve anahtar kelime odaklı başlık.\n2. metaDescription: 125–156 karakter arasında, net eylem çağrısı içeren açıklama.\n3. primaryKeywords: 5 adet yüksek niyetli Türkçe anahtar kelime dizisi.\n4. technicalTip: Bu sayfa için 1 cümlelik somut teknik SEO önerisi.`,
           config: {
             abortSignal: AbortSignal.timeout(7500),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(supportsThinkingConfig(seoModel)
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1571,7 +1885,7 @@ async function startServer() {
     const shortTopic = cleanTopic.slice(0, 34);
     return res.json({
       ok: true,
-      metaTitle: `${shortTopic} – Hızlı Çözümler & Rehber | Luxo AI`.slice(0, 59),
+      metaTitle: `${shortTopic} – Hızlı Çözümler & Rehber | Theo AI`.slice(0, 59),
       metaDescription: `${shortTopic} alanında doğrulanmış araçlar, adım adım uygulama rehberi ve performans çözümlerini hemen ücretsiz inceleyin ve uygulayın.`.slice(
         0,
         156
@@ -1624,7 +1938,7 @@ async function startServer() {
       authorName = '',
       body = '',
       generateAiExpertReply = false,
-      modelId = 'gemini-4-argon',
+      modelId = DEFAULT_WORKING_MODEL_ID,
     } = req.body || {};
 
     const targetThread = serverCommunityState.threads.find(
@@ -1636,18 +1950,21 @@ async function startServer() {
 
     if (generateAiExpertReply) {
       const chosenId: LuxoModelId =
-        modelId in LUXO_MODELS ? (modelId as LuxoModelId) : 'gemini-4-argon';
+        modelId in LUXO_MODELS ? (modelId as LuxoModelId) : DEFAULT_WORKING_MODEL_ID;
       const chosenCfg = LUXO_MODELS[chosenId];
       let aiText = '';
       const ai = getAiClient();
       if (ai) {
         try {
+          const replyModel = getHealthyGoogleFallbackOrder()[0];
           const resp = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: replyModel,
             contents: `Forum Başlığı: ${targetThread.title}\nKategori: ${targetThread.category}\nSoru/İçerik: ${targetThread.body}\n\nBu topluluk konusuna "${chosenCfg.name}" kıdemli mühendislik perspektifiyle 2–3 cümlelik, somut teknik çözüm öneren, dolgusuz Türkçe bir uzman yanıtı yaz.`,
             config: {
               abortSignal: AbortSignal.timeout(6500),
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(supportsThinkingConfig(replyModel)
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
           });
           if (resp.text) {
@@ -1809,12 +2126,15 @@ async function startServer() {
     const ai = getAiClient();
     if (ai) {
       try {
+        const studioModel = getHealthyGoogleFallbackOrder()[0];
         const resp = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: studioModel,
           contents: `Konu: "${cleanTopic}"\nOdak Anahtar Kelime: "${fallbackPack.primaryKeyword}"\nHedef Kitle: "${audience}"\nÜslup: "${tone}"\nArama Niyeti: "${intent}"\n\nWeb sitesi İçerik Stüdyosu için Türkçe, yüksek tıklama oranlı (CTR) SEO içerik paketi üret:\n- blogTitles: 4 adet farklı açıda (Rehber, Karşılaştırma, Uygulama Şablonu, Vaka Analizi) 35–60 karakterlik blog başlığı.\n- metaDescriptions: 3 adet net eylem çağrısı içeren 122–156 karakterlik SEO meta açıklaması.\n- secondaryKeywords: 5 adet alakalı Türkçe anahtar kelime.\n- suggestedSummary: 1–2 cümlelik yönetici özeti.\n- suggestedSections: 3 adet alt başlıklı (heading + content) doğrudan yayınlanmaya hazır makale bölümü.`,
           config: {
             abortSignal: AbortSignal.timeout(8500),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(supportsThinkingConfig(studioModel)
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -2030,16 +2350,16 @@ async function startServer() {
   // 1200x630 OpenGraph Social Share Card SVG Endpoint
   app.get('/api/og-image', (req, res) => {
     const rawTitle = sanitizeLuxoBrand(
-      String(req.query.title || 'Luxo AI · 122 Yapay Zeka Modeli')
+      String(req.query.title || 'Theo AI · Gemini 4 Çalışma Alanı')
     ).slice(0, 62);
     const rawExcerpt = sanitizeLuxoBrand(
       String(
         req.query.excerpt ||
-          'Gemini 4 Hydrogen, Carbon & Neon, ChatGPT-5.2 Pro, Claude 5.5 Opus, DeepSeek R2, Nano Banana 4K ve Google Veo 3.'
+          'Gemini 4 Argon, Carbon, Hydrogen & Neon, ChatGPT-5.2, Claude 5.5, DeepSeek R2 ve Stüdyo.'
       )
     ).slice(0, 128);
     const rawBadge = sanitizeLuxoBrand(
-      String(req.query.badge || '122 YAPAY ZEKA · AUTO-ROUTER & VEO 3')
+      String(req.query.badge || 'GEMINI 4 · ARGON · CARBON · HYDROGEN · NEON')
     ).slice(0, 44);
 
     const words = rawExcerpt.split(/\s+/).filter(Boolean);
@@ -2082,7 +2402,7 @@ async function startServer() {
       <g transform="translate(112, 118)">
         <rect x="0" y="0" width="64" height="64" rx="18" fill="#4f46e5" />
         <polygon points="32,12 48,32 32,52 16,32" fill="#ffffff" />
-        <text x="84" y="38" fill="#ffffff" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="30" font-weight="800">Luxo AI</text>
+        <text x="84" y="38" fill="#ffffff" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="30" font-weight="800">Theo AI</text>
         <text x="84" y="60" fill="#a5b4fc" font-family="JetBrains Mono, monospace" font-size="15" font-weight="600">${escapeXml(rawBadge)}</text>
       </g>
 
@@ -2095,7 +2415,7 @@ async function startServer() {
       }
 
       <g transform="translate(112, 476)">
-        <text x="0" y="24" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="17" font-weight="600">122 Yapay Zeka Modeli · Luxo Auto-Router · Nano Banana 4K · Google Veo 3</text>
+        <text x="0" y="24" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="17" font-weight="600">Theo AI · Gemini 4 Argon, Carbon, Hydrogen &amp; Neon</text>
       </g>
     </svg>`;
 
@@ -2150,7 +2470,7 @@ async function startServer() {
               } detaylarıyla zenginleştirilmiş tek paragraflık etkileyici bir Türkçe isteme dönüştür. Yalnızca geliştirilmiş istem metnini döndür, tırnak veya açıklama ekleme.`
             : 'Kullanıcının istemini yapay zekadan kısa, öz, sade ve değişik semboller içermeyen doğrudan bir yanıt alacak şekilde net bir Türkçe isteme dönüştür. Yalnızca 1-2 cümlelik geliştirilmiş istemi döndür.';
 
-        for (const enhanceModel of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+        for (const enhanceModel of getHealthyGoogleFallbackOrder().slice(0, 3)) {
           if (!isSdkModelHealthy(enhanceModel)) continue;
           try {
             const resp = await ai.models.generateContent({
@@ -2159,7 +2479,7 @@ async function startServer() {
               config: {
                 abortSignal: AbortSignal.timeout(4000),
                 systemInstruction: instruction,
-                ...(enhanceModel === 'gemini-4-hydrogen'
+                ...(supportsThinkingConfig(enhanceModel)
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                   : {}),
               },
@@ -2217,7 +2537,7 @@ async function startServer() {
       | undefined;
 
     if (ai) {
-      for (const evoModel of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+      for (const evoModel of getHealthyGoogleFallbackOrder().slice(0, 3)) {
         if (!isSdkModelHealthy(evoModel)) continue;
         try {
           const existingTitles = serverEvolutionState.learnedRules
@@ -2336,7 +2656,7 @@ Mevcut 115 yapay zeka modelimizin yanıt kalitesini, hızını, Türkçe dil do�
 
     const ai = getAiClient();
     if (ai) {
-      for (const evoModel of ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']) {
+      for (const evoModel of getHealthyGoogleFallbackOrder().slice(0, 3)) {
         if (!isSdkModelHealthy(evoModel)) continue;
         try {
           const targetDesc = validTargetModel
@@ -2436,10 +2756,11 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
         });
 
         let outputText = '';
-        if (ai && isSdkModelHealthy('gemini-3.1-flash-lite')) {
+        const benchModel = getHealthyGoogleFallbackOrder()[0];
+        if (ai && benchModel && isSdkModelHealthy(benchModel)) {
           try {
             const resp = await ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
+              model: benchModel,
               contents: spec.prompt,
               config: {
                 abortSignal: AbortSignal.timeout(4500),
@@ -2453,7 +2774,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
               });
             }
           } catch (err) {
-            recordSdkModelFailure('gemini-3.1-flash-lite', err);
+            recordSdkModelFailure(benchModel, err);
           }
         }
 
@@ -2599,29 +2920,32 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
     return res.json({ ok: true, state: nextState });
   });
 
-  // Supercharged Chat, Multi-Provider SSE Streaming & Knowledge RAG Endpoint
+  // Unified Multi-Provider AI Chat & SSE Streaming Endpoint (No Static Cache, No Mock/Cross-Provider Fallbacks)
   app.post('/api/chat', async (req, res) => {
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate'
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     if (!checkRateLimit(req, res, 'chat', 60)) return;
+
     const {
       messages = [],
+      prompt: topLevelPrompt,
       modelId,
       model: legacyModelParam,
+      system: explicitSystem,
       customInstructions,
       customTone,
       customWarmth,
       customEnthusiasm,
       customFormatting,
       customEmoji,
-      memoryItems,
       projectContext,
-      webSearch = false,
-      deepReasoning = false,
-      synthesisMode = 'standart',
-      reasoningLevel = 'balanced',
-      responseConciseness = 'balanced',
-      codeStrictness = 'production',
-      autoVerifyOutputs = true,
       temperature,
+      maxTokens: requestedMaxTokens,
       maxOutputTokens: requestedMaxOutputTokens,
       inlineAttachment: topLevelAttachment,
       knowledgeDocIds,
@@ -2629,46 +2953,71 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
       stream = true,
     } = req.body || {};
 
-    const catalog = getServerUnifiedCatalog();
-    const requestedModel = String(modelId || legacyModelParam || 'gemini-3-1-flash-lite').trim();
-    const matchedCatalog = catalog.find((m) => m.id === requestedModel);
-    const validCatalogModelId = matchedCatalog
-      ? matchedCatalog.id
-      : requestedModel in LUXO_MODELS
-      ? requestedModel
-      : 'gemini-3-1-flash-lite';
-    const fallbackLegacyId: LuxoModelId =
-      validCatalogModelId in LUXO_MODELS
-        ? (validCatalogModelId as LuxoModelId)
-        : 'gemini-3-1-flash-lite';
+    const requestId = crypto.randomUUID();
+    const rawRequestedModel = String(modelId || legacyModelParam || '').trim();
+    const envStatus = getEnvStatus();
 
-    // Hydrate top-level inlineAttachment onto the latest user message if not already attached
-    const normalizedMessages: {
-      role: string;
-      content: string;
-      inlineAttachment?: InlineAttachmentPayload;
-    }[] = Array.isArray(messages)
-      ? messages.map((m: Record<string, unknown>) => ({
-          role: String(m?.role || 'user'),
-          content: String(m?.content || ''),
-          ...(m?.inlineAttachment &&
-          typeof (m.inlineAttachment as InlineAttachmentPayload).data === 'string'
-            ? { inlineAttachment: m.inlineAttachment as InlineAttachmentPayload }
-            : {}),
-        }))
-      : [];
+    // Resolve Auto-Router cleanly to a configured working model, otherwise preserve exact model ID
+    let targetModel = rawRequestedModel || DEFAULT_MODEL_ID;
+    if (targetModel === 'luxo-auto-router') {
+      targetModel = envStatus.gemini
+        ? DEFAULT_MODEL_ID
+        : envStatus.openrouter
+          ? 'openrouter:nemotron-3-5-super-free'
+          : envStatus.unorouter
+            ? 'unorouter:gemini-3-5-flash-lite'
+            : DEFAULT_MODEL_ID;
+    }
+
+    // Build full conversation history without slicing/truncation
+    const chatMessages: ChatMessagePayload[] = [];
+    if (Array.isArray(messages)) {
+      for (const rawMsg of messages) {
+        if (!rawMsg || typeof rawMsg !== 'object') continue;
+        const m = rawMsg as Record<string, unknown>;
+        const rawRole = String(m.role || 'user');
+        const role: 'system' | 'user' | 'assistant' =
+          rawRole === 'assistant' || rawRole === 'model'
+            ? 'assistant'
+            : rawRole === 'system'
+              ? 'system'
+              : 'user';
+        const content = String(m.content || '');
+        const att = m.inlineAttachment as InlineAttachmentPayload | undefined;
+        if (content.trim() || (att && typeof att.data === 'string')) {
+          chatMessages.push({
+            role,
+            content,
+            ...(att && typeof att.data === 'string' && typeof att.mimeType === 'string'
+              ? { inlineAttachment: { mimeType: att.mimeType, data: att.data } }
+              : {}),
+          });
+        }
+      }
+    }
+
+    if (
+      chatMessages.length === 0 &&
+      typeof topLevelPrompt === 'string' &&
+      topLevelPrompt.trim()
+    ) {
+      chatMessages.push({ role: 'user', content: topLevelPrompt.trim() });
+    }
 
     if (
       topLevelAttachment &&
       typeof topLevelAttachment.data === 'string' &&
       typeof topLevelAttachment.mimeType === 'string'
     ) {
-      for (let idx = normalizedMessages.length - 1; idx >= 0; idx--) {
-        if (normalizedMessages[idx].role === 'user') {
-          if (!normalizedMessages[idx].inlineAttachment) {
-            normalizedMessages[idx] = {
-              ...normalizedMessages[idx],
-              inlineAttachment: topLevelAttachment as InlineAttachmentPayload,
+      for (let i = chatMessages.length - 1; i >= 0; i--) {
+        if (chatMessages[i].role === 'user') {
+          if (!chatMessages[i].inlineAttachment) {
+            chatMessages[i] = {
+              ...chatMessages[i],
+              inlineAttachment: {
+                mimeType: topLevelAttachment.mimeType,
+                data: topLevelAttachment.data,
+              },
             };
           }
           break;
@@ -2676,120 +3025,11 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
       }
     }
 
-    const reversedUserMsg = [...normalizedMessages]
-      .reverse()
-      .find((m) => m.role === 'user');
-    const lastUserMessage = reversedUserMsg?.content || 'Merhaba';
-    const activeAttachment = reversedUserMsg?.inlineAttachment;
+    const lastUserMessage =
+      [...chatMessages].reverse().find((m) => m.role === 'user')?.content ||
+      'Merhaba';
 
-    const serverProviders = getExpandedProviderConnectionStatus();
-    const reqStartMs = Date.now();
-    const parsedReasoningForRoute: 'fast' | 'balanced' | 'deep' =
-      reasoningLevel === 'fast' || reasoningLevel === 'deep'
-        ? reasoningLevel
-        : 'balanced';
-    const parsedStrictnessForRoute: 'production' | 'explained' =
-      codeStrictness === 'explained' ? 'explained' : 'production';
-    const autoRoute =
-      validCatalogModelId === 'luxo-auto-router'
-        ? resolveAutoRoutedModel(lastUserMessage, serverEvolutionState, {
-            reasoningLevel: parsedReasoningForRoute,
-            codeStrictness: parsedStrictnessForRoute,
-            webSearch: Boolean(webSearch),
-            hasAttachment: Boolean(activeAttachment),
-            availableProviders: serverProviders,
-          })
-        : null;
-    const effectiveModelId: string = autoRoute
-      ? autoRoute.targetModelId
-      : validCatalogModelId;
-    const effectiveCatalogEntry =
-      catalog.find((m) => m.id === effectiveModelId) || matchedCatalog;
-    const legacyCfgForModel =
-      effectiveModelId in LUXO_MODELS
-        ? LUXO_MODELS[effectiveModelId as LuxoModelId]
-        : LUXO_MODELS['gemini-3-1-flash-lite'];
-    const effectiveModelName =
-      effectiveCatalogEntry?.name || legacyCfgForModel.name;
-    const effectiveProviderId = (effectiveCatalogEntry?.providerId ||
-      'google') as AiProviderId;
-    const effectiveMaxOutputTokens = Math.min(
-      effectiveCatalogEntry?.maxOutputTokens || 8192,
-      Math.max(
-        256,
-        typeof requestedMaxOutputTokens === 'number' &&
-          Number.isFinite(requestedMaxOutputTokens)
-          ? Math.round(requestedMaxOutputTokens)
-          : effectiveCatalogEntry?.maxOutputTokens ||
-              clampMaxOutputTokens(fallbackLegacyId, undefined)
-      )
-    );
-    const effectiveContextLimit =
-      effectiveCatalogEntry?.contextLength ||
-      getModelTokenSpec(fallbackLegacyId).maxInputTokens;
-
-    const serverPolicy = checkModelServerExecutionPolicy(effectiveModelId);
-    if (!serverPolicy.allowed) {
-      return res.status(serverPolicy.httpStatus).json({
-        ok: false,
-        errorCode: serverPolicy.errorCode || 'ZERO_COST_MODE_BLOCKED',
-        provider: effectiveProviderId,
-        modelId: effectiveModelId,
-        error: serverPolicy.message,
-      });
-    }
-
-    const recordLatencyTelemetry = (success: boolean) => {
-      const latencyMs = Math.max(120, Date.now() - reqStartMs);
-      if (effectiveModelId in LUXO_MODELS) {
-        persistServerEvolutionState(
-          recordModelUsageInState(
-            serverEvolutionState,
-            effectiveModelId as LuxoModelId,
-            { latencyMs, success }
-          )
-        );
-      }
-      return latencyMs;
-    };
-    const effectiveDeepReasoning =
-      Boolean(deepReasoning) || Boolean(autoRoute?.autoDeepReasoning);
-    const effectiveWebSearch =
-      Boolean(webSearch) ||
-      Boolean(autoRoute?.autoWebSearch) ||
-      effectiveModelId === 'perplexity-sonar-pro' ||
-      effectiveModelId === 'perplexity-reasoning' ||
-      effectiveModelId === 'perplexity-research';
-
-    const activeLearnedDirectives = getActiveDirectivesForModel(
-      serverEvolutionState,
-      fallbackLegacyId,
-      legacyCfgForModel.category
-    );
-    const exactMathProof = evaluateSafeMathExpression(lastUserMessage);
-    const enrichedDirectives = exactMathProof
-      ? [
-          `Doğrulanmış Kesin Sayısal Sonuç: ${exactMathProof.expression} = ${exactMathProof.result} (yanıtında bu kesin sonucu kullan).`,
-          ...activeLearnedDirectives,
-        ]
-      : activeLearnedDirectives;
-
-    const parsedReasoningLevel: 'fast' | 'balanced' | 'deep' =
-      reasoningLevel === 'fast' || reasoningLevel === 'deep'
-        ? reasoningLevel
-        : 'balanced';
-    const parsedConciseness: 'concise' | 'balanced' | 'detailed' =
-      responseConciseness === 'concise' || responseConciseness === 'detailed'
-        ? responseConciseness
-        : 'balanced';
-    const parsedCodeStrictness: 'production' | 'explained' =
-      codeStrictness === 'explained' ? 'explained' : 'production';
-    const parsedAutoVerify = autoVerifyOutputs !== false;
-    const parsedTemperature =
-      typeof temperature === 'number' && Number.isFinite(temperature)
-        ? Math.max(0, Math.min(1, temperature))
-        : undefined;
-
+    // Optional Knowledge Base RAG grounding
     const ai = getAiClient();
     const docIdFilter = Array.isArray(knowledgeDocIds)
       ? knowledgeDocIds.map((d) => String(d)).filter(Boolean)
@@ -2819,497 +3059,120 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
       }
     }
 
-    const systemInstruction = buildSystemPrompt(fallbackLegacyId, {
-      customInstructions,
-      customTone,
-      customWarmth,
-      customEnthusiasm,
-      customFormatting,
-      customEmoji,
-      memoryItems,
-      projectContext: combinedProjectContext || undefined,
-      webSearch: effectiveWebSearch,
-      deepReasoning: effectiveDeepReasoning,
-      synthesisMode: synthesisMode as SynthesisMode,
-      learnedDirectives: enrichedDirectives,
-      evolutionGeneration: serverEvolutionState.generation,
-      reasoningLevel: parsedReasoningLevel,
-      responseConciseness: parsedConciseness,
-      codeStrictness: parsedCodeStrictness,
-      autoVerifyOutputs: parsedAutoVerify,
-    });
-
-    const recentMessages = normalizedMessages.slice(-18);
-    const promptInputTokensEst = estimateTextTokens(
-      systemInstruction + '\n' + recentMessages.map((m) => m.content).join('\n')
-    );
-    const buildTokenUsagePayload = (
-      inputTokens: number,
-      outputTokens: number,
-      estimated = false
-    ): TokenUsageMetadata => ({
-      inputTokens,
-      outputTokens,
-      totalTokens: inputTokens + outputTokens,
-      maxOutputTokens: effectiveMaxOutputTokens,
-      contextLimitTokens: effectiveContextLimit,
-      provider: effectiveProviderId,
-      estimated,
-    });
-
-    const fallbackData = generateLocalSmartResponse(
-      lastUserMessage,
-      fallbackLegacyId,
-      {
-        webSearch: effectiveWebSearch,
-        deepReasoning: effectiveDeepReasoning || parsedReasoningLevel === 'deep',
-        synthesisMode: synthesisMode as SynthesisMode,
-        conversationHistory: recentMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-        attachmentInfo: activeAttachment
-          ? {
-              name: activeAttachment.name,
-              mimeType: activeAttachment.mimeType,
-            }
-          : undefined,
+    // Compose clean, editable system instruction (Gemini-like helpful default + user instructions)
+    const userInstructionParts: string[] = [];
+    const baseSystem =
+      (typeof explicitSystem === 'string' && explicitSystem.trim()) ||
+      (typeof customInstructions === 'string' && customInstructions.trim()) ||
+      DEFAULT_SYSTEM_INSTRUCTION;
+    userInstructionParts.push(baseSystem);
+    if (customTone || customWarmth || customEnthusiasm || customFormatting || customEmoji) {
+      const toneHints = [
+        customTone ? `Ton: ${customTone}` : '',
+        customWarmth ? `Samimiyet: ${customWarmth}` : '',
+        customEnthusiasm ? `Enerji: ${customEnthusiasm}` : '',
+        customFormatting ? `Biçim: ${customFormatting}` : '',
+        customEmoji ? `Emoji: ${customEmoji}` : '',
+      ].filter(Boolean);
+      if (toneHints.length > 0) {
+        userInstructionParts.push(`Yanıt Tercihleri: ${toneHints.join(', ')}`);
       }
-    );
-    const mergedCitations =
-      ragCitations.length > 0
-        ? [...ragCitations, ...(fallbackData.citations || [])]
-        : fallbackData.citations;
+    }
+    if (combinedProjectContext.trim()) {
+      userInstructionParts.push(`Ek Bağlam:\n${combinedProjectContext.trim()}`);
+    }
+    const finalSystemInstruction = userInstructionParts.join('\n\n');
 
-    const isThirdPartyProvider =
-      effectiveProviderId !== 'google' &&
-      effectiveProviderId !== 'luxo' &&
-      effectiveProviderId !== 'media' &&
-      Boolean(effectiveCatalogEntry);
+    const modelDef = getModelById(targetModel);
+    const parsedTemp =
+      typeof temperature === 'number' && Number.isFinite(temperature)
+        ? Math.max(0, Math.min(2, temperature))
+        : 0.7;
+    const rawMaxTok = requestedMaxTokens ?? requestedMaxOutputTokens;
+    const parsedMaxTokens =
+      typeof rawMaxTok === 'number' && Number.isFinite(rawMaxTok)
+        ? Math.max(64, Math.min(32768, Math.round(rawMaxTok)))
+        : modelDef?.defaultMaxTokens || 4096;
+    const contextLimitTokens = modelDef?.contextLength || 128000;
 
-    if (isThirdPartyProvider && effectiveCatalogEntry) {
-      if (!stream) {
-        try {
-          const tpResult = await executeMultiProviderChat({
-            catalogEntry: effectiveCatalogEntry,
-            systemInstruction,
-            messages: recentMessages,
-            maxOutputTokens: effectiveMaxOutputTokens,
-            temperature: parsedTemperature,
-            stream: false,
-          });
-          const cleaned = verifyAndRepairModelOutput(tpResult.text, {
-            allowLong: true,
-            exactMathProof,
-            autoVerify: parsedAutoVerify,
-          });
-          const tpLatencyMs = recordLatencyTelemetry(true);
-          incrementPlatformUsageStats({
-            providerId: tpResult.providerId,
-            inputTokens: tpResult.inputTokens,
-            outputTokens: tpResult.outputTokens,
-          });
-          const tokenUsage = buildTokenUsagePayload(
-            tpResult.inputTokens,
-            tpResult.outputTokens,
-            tpResult.estimated
-          );
-          return res.json({
-            text: cleaned,
-            thinkingSteps: fallbackData.thinkingSteps,
-            citations: mergedCitations,
-            followUpSuggestions: fallbackData.followUpSuggestions,
-            resolvedModel: tpResult.resolvedModel,
-            routedModelId: effectiveModelId,
-            engineMode: 'live-provider-api',
-            latencyMs: tpLatencyMs,
-            tokenUsage,
-          });
-        } catch (tpErr) {
-          recordLatencyTelemetry(false);
-          return res.status(502).json({
-            ok: false,
-            errorCode: 'PROVIDER_UPSTREAM_ERROR',
-            provider: effectiveProviderId,
-            modelId: effectiveModelId,
-            error: `${effectiveModelName} API yanıtı alınamadı: ${
-              tpErr instanceof Error ? tpErr.message : String(tpErr)
-            }`,
-          });
-        }
-      }
-
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-
-      let tpClientDisconnected = false;
-      const tpAbortController = new AbortController();
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          tpClientDisconnected = true;
-          tpAbortController.abort();
-        }
-      });
-      const safeTpWrite = (str: string) => {
-        if (tpClientDisconnected || res.writableEnded || res.destroyed) return;
-        try {
-          res.write(str);
-        } catch {
-          tpClientDisconnected = true;
-          tpAbortController.abort();
-        }
-      };
-
-      safeTpWrite(
-        `data: ${JSON.stringify({
-          meta: {
-            thinkingSteps: fallbackData.thinkingSteps,
-            citations: mergedCitations,
-            followUpSuggestions: fallbackData.followUpSuggestions,
-            routedModelId: effectiveModelId,
-            engineMode: 'live-provider-api',
-          },
-        })}\n\n`
-      );
-
+    // 1) NON-STREAMING JSON PATH
+    if (stream === false) {
       try {
-        let streamedAccumulated = '';
-        const tpResult = await executeMultiProviderChat({
-          catalogEntry: effectiveCatalogEntry,
-          systemInstruction,
-          messages: recentMessages,
-          maxOutputTokens: effectiveMaxOutputTokens,
-          temperature: parsedTemperature,
-          abortSignal: tpAbortController.signal,
-          stream: true,
-          onDelta: (chunkText) => {
-            streamedAccumulated += chunkText;
-            safeTpWrite(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+        const result = await streamChat({
+          requestId,
+          model: targetModel,
+          messages: chatMessages,
+          system: finalSystemInstruction,
+          params: {
+            temperature: parsedTemp,
+            maxTokens: parsedMaxTokens,
+            stream: false,
+            isReasoning: modelDef?.isReasoning,
           },
         });
-        const cleaned = verifyAndRepairModelOutput(
-          tpResult.text || streamedAccumulated,
-          {
-            allowLong: true,
-            exactMathProof,
-            autoVerify: parsedAutoVerify,
-          }
-        );
-        if (!streamedAccumulated && cleaned) {
-          safeTpWrite(`data: ${JSON.stringify({ text: cleaned })}\n\n`);
-        }
-        const tpLatencyMs = recordLatencyTelemetry(true);
-        incrementPlatformUsageStats({
-          providerId: tpResult.providerId,
-          inputTokens: tpResult.inputTokens,
-          outputTokens: tpResult.outputTokens,
+
+        const tokenUsage: TokenUsageMetadata = {
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          totalTokens: result.inputTokens + result.outputTokens,
+          maxOutputTokens: parsedMaxTokens,
+          contextLimitTokens,
+          provider: result.provider,
+          estimated: false,
+          latencyMs: result.latencyMs,
+        };
+
+        return res.status(200).json({
+          ok: true,
+          requestId: result.requestId,
+          text: result.text,
+          ...(result.thinkingSteps ? { thinkingSteps: result.thinkingSteps } : {}),
+          ...(ragCitations.length > 0 ? { citations: ragCitations } : {}),
+          resolvedModel: result.resolvedModel,
+          routedModelId: targetModel,
+          provider: result.provider,
+          statusCode: result.statusCode,
+          finishReason: result.finishReason,
+          latencyMs: result.latencyMs,
+          tokenUsage,
         });
-        const tokenUsage = buildTokenUsagePayload(
-          tpResult.inputTokens,
-          tpResult.outputTokens,
-          tpResult.estimated
-        );
-        safeTpWrite(
-          `data: ${JSON.stringify({
-            meta: {
-              thinkingSteps: fallbackData.thinkingSteps,
-              citations: mergedCitations,
-              followUpSuggestions: fallbackData.followUpSuggestions,
-              resolvedModel: tpResult.resolvedModel,
-              routedModelId: effectiveModelId,
-              engineMode: 'live-provider-api',
-              latencyMs: tpLatencyMs,
-              tokenUsage,
-            },
-          })}\n\n`
-        );
-        safeTpWrite('data: [DONE]\n\n');
-        if (!res.writableEnded) res.end();
-        return;
-      } catch (tpErr) {
-        if (tpClientDisconnected) {
-          if (!res.writableEnded) res.end();
-          return;
+      } catch (err) {
+        if (err instanceof ProviderApiError) {
+          return res.status(err.details.httpStatus).json({
+            ok: false,
+            requestId: err.details.requestId,
+            provider: err.details.provider,
+            modelId: targetModel,
+            error: err.details.userMessage,
+            technicalDetail: err.details,
+          });
         }
-        recordLatencyTelemetry(false);
-        const errMsg = `${effectiveModelName} API yanıtı alınamadı: ${
-          tpErr instanceof Error ? tpErr.message : String(tpErr)
-        }`;
-        safeTpWrite(`data: ${JSON.stringify({ text: errMsg })}\n\n`);
-        safeTpWrite('data: [DONE]\n\n');
-        if (!res.writableEnded) res.end();
-        return;
-      }
-    }
-
-    const canTryPaid = Boolean(
-      ai &&
-        !platformState.zeroCostPolicy.enabled &&
-        Date.now() > paidMediaCooldownUntil
-    );
-    const hasUrlInPrompt = /https?:\/\/\S+/i.test(lastUserMessage);
-    const candidateModels = resolveCandidateModels(
-      effectiveModelId,
-      canTryPaid,
-      effectiveCatalogEntry?.upstreamModelId
-    );
-
-    const isDeepReasoningActive =
-      effectiveDeepReasoning || parsedReasoningLevel === 'deep';
-
-    const buildStandardTools = () => {
-      const toolList: Record<string, unknown>[] = [];
-      if (effectiveWebSearch) toolList.push({ googleSearch: {} });
-      if (hasUrlInPrompt) toolList.push({ urlContext: {} });
-      return toolList.length > 0 ? toolList : undefined;
-    };
-
-    const allowLongOutput = true;
-
-    chatCacheTotalRequests += 1;
-    const hasInlineAttachment = normalizedMessages.some((m) =>
-      Boolean(m?.inlineAttachment?.data)
-    );
-    const personalizationSig = [
-      String(customTone || ''),
-      String(customWarmth || ''),
-      String(customFormatting || ''),
-      String(customInstructions || '').slice(0, 80),
-      String(projectContext || '').slice(0, 60),
-      String(Array.isArray(memoryItems) ? memoryItems.length : 0),
-    ].join('|');
-    const tuningSignature = `${parsedReasoningLevel}:${parsedConciseness}:${parsedCodeStrictness}:${parsedAutoVerify ? 1 : 0}:${parsedTemperature ?? 'def'}:${effectiveMaxOutputTokens}::${personalizationSig}`;
-    const cacheKey =
-      !hasInlineAttachment && !effectiveWebSearch && normalizedMessages.length <= 2
-        ? `v8::${effectiveModelId}::${synthesisMode}::${effectiveDeepReasoning ? '1' : '0'}::${tuningSignature}::${serverEvolutionState.generation}::${lastUserMessage.trim().toLowerCase()}`
-        : '';
-
-    const cachedHit = cacheKey ? chatResponseCache.get(cacheKey) : undefined;
-    if (
-      cachedHit &&
-      cachedHit.generation === serverEvolutionState.generation &&
-      Date.now() - cachedHit.createdAt < 10 * 60 * 1000
-    ) {
-      chatCacheHitCount += 1;
-      const cacheLatencyMs = recordLatencyTelemetry(true);
-      const cachedTokenUsage = buildTokenUsagePayload(
-        promptInputTokensEst,
-        estimateTextTokens(cachedHit.text),
-        true
-      );
-      if (!stream) {
-        return res.json({
-          text: cachedHit.text,
-          thinkingSteps: cachedHit.thinkingSteps,
-          citations: cachedHit.citations,
-          followUpSuggestions: cachedHit.followUpSuggestions,
-          resolvedModel: 'lru-verified-cache',
-          routedModelId: cachedHit.routedModelId,
-          latencyMs: cacheLatencyMs,
-          tokenUsage: cachedTokenUsage,
-        });
-      }
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      res.write(
-        `data: ${JSON.stringify({
-          meta: {
-            thinkingSteps: cachedHit.thinkingSteps,
-            citations: cachedHit.citations,
-            followUpSuggestions: cachedHit.followUpSuggestions,
-            resolvedModel: 'lru-verified-cache',
-            routedModelId: cachedHit.routedModelId,
-            latencyMs: cacheLatencyMs,
-            tokenUsage: cachedTokenUsage,
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        return res.status(500).json({
+          ok: false,
+          requestId,
+          modelId: targetModel,
+          error: formatTurkishProviderError(500, 'gemini', targetModel, rawMsg),
+          technicalDetail: {
+            requestId,
+            httpStatus: 500,
+            provider: modelDef?.provider || 'gemini',
+            model: targetModel,
+            rawError: rawMsg,
+            userMessage: rawMsg,
           },
-        })}\n\n`
-      );
-      res.write(`data: ${JSON.stringify({ text: cachedHit.text })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      return res.end();
+        });
+      }
     }
 
-    const rememberInChatCache = (
-      finalText: string,
-      steps: string[],
-      cites?: CitationItem[]
-    ) => {
-      if (!cacheKey || !finalText) return;
-      if (chatResponseCache.size >= 160) {
-        const oldestKey = chatResponseCache.keys().next().value;
-        if (oldestKey) chatResponseCache.delete(oldestKey);
-      }
-      chatResponseCache.set(cacheKey, {
-        text: finalText,
-        thinkingSteps: steps,
-        citations: cites,
-        followUpSuggestions: fallbackData.followUpSuggestions,
-        routedModelId: fallbackLegacyId,
-        generation: serverEvolutionState.generation,
-        createdAt: Date.now(),
-      });
-    };
-
-    if (!stream) {
-      if (ai && canTryPaid && isInteractionsModel(fallbackLegacyId)) {
-        try {
-          const interRes = await runInteractionsTurn(
-            ai,
-            fallbackLegacyId,
-            lastUserMessage,
-            systemInstruction,
-            effectiveWebSearch,
-            hasUrlInPrompt
-          );
-          if (interRes?.text) {
-            const interLatencyMs = recordLatencyTelemetry(true);
-            return res.json({
-              text: verifyAndRepairModelOutput(interRes.text, {
-                allowLong: allowLongOutput,
-                exactMathProof,
-                autoVerify: parsedAutoVerify,
-              }),
-              thinkingSteps:
-                interRes.proofSteps.length > 0
-                  ? [
-                      ...(autoRoute ? [fallbackData.thinkingSteps[0]] : []),
-                      ...interRes.proofSteps,
-                    ]
-                  : fallbackData.thinkingSteps,
-              citations: mergedCitations,
-              followUpSuggestions: fallbackData.followUpSuggestions,
-              resolvedModel: interRes.resolvedModel,
-              routedModelId: effectiveModelId,
-              latencyMs: interLatencyMs,
-            });
-          }
-        } catch (err) {
-          const msg = String(err || '');
-          if (
-            msg.includes('Free Tier') ||
-            msg.includes('limit: 0') ||
-            msg.includes('429')
-          ) {
-            paidMediaCooldownUntil = Date.now() + 120000;
-          }
-        }
-      }
-
-      if (ai) {
-        const standardTools = buildStandardTools();
-        for (const candidateModel of candidateModels) {
-          const candidateThinking = resolveThinkingLevelForCandidate(
-            candidateModel,
-            effectiveDeepReasoning,
-            parsedReasoningLevel,
-            legacyCfgForModel.thinkingLevel
-          );
-          const perModelTimeout = isDeepReasoningActive ? 20000 : 13000;
-          const allowTemp =
-            typeof parsedTemperature === 'number' &&
-            !candidateModel.startsWith('gemini-4-');
-          const toolAttempts = standardTools ? [standardTools, undefined] : [undefined];
-          for (const attemptTools of toolAttempts) {
-            try {
-              const response = await ai.models.generateContent({
-                model: candidateModel,
-                contents: buildGeminiContents(recentMessages),
-                config: {
-                  abortSignal: AbortSignal.timeout(perModelTimeout),
-                  systemInstruction,
-                  maxOutputTokens: effectiveMaxOutputTokens,
-                  ...(attemptTools ? { tools: attemptTools } : {}),
-                  ...(allowTemp ? { temperature: parsedTemperature } : {}),
-                  ...(supportsThinkingConfig(candidateModel)
-                    ? {
-                        thinkingConfig: {
-                          thinkingLevel: candidateThinking,
-                        },
-                      }
-                    : {}),
-                },
-              });
-              const grounded = extractGroundingCitations(response);
-              if (response.text) {
-                const cleaned = verifyAndRepairModelOutput(response.text, {
-                  allowLong: allowLongOutput,
-                  exactMathProof,
-                  autoVerify: parsedAutoVerify,
-                });
-                if (cleaned) {
-                  rememberInChatCache(
-                    cleaned,
-                    fallbackData.thinkingSteps,
-                    grounded.length > 0 ? grounded : mergedCitations
-                  );
-                  const liveLatencyMs = recordLatencyTelemetry(true);
-                  const um = (response as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
-                  const inTok = Number(um?.promptTokenCount) || promptInputTokensEst;
-                  const outTok = Number(um?.candidatesTokenCount) || estimateTextTokens(cleaned);
-                  incrementPlatformUsageStats({
-                    providerId: 'google',
-                    inputTokens: inTok,
-                    outputTokens: outTok,
-                  });
-                  const tokenUsage = buildTokenUsagePayload(
-                    inTok,
-                    outTok,
-                    !um?.candidatesTokenCount
-                  );
-                  return res.json({
-                    text: cleaned,
-                    thinkingSteps: fallbackData.thinkingSteps,
-                    citations:
-                      grounded.length > 0 ? grounded : mergedCitations,
-                    followUpSuggestions: fallbackData.followUpSuggestions,
-                    resolvedModel: candidateModel,
-                    routedModelId: effectiveModelId,
-                    engineMode: 'live-gemini-api',
-                    latencyMs: liveLatencyMs,
-                    tokenUsage,
-                  });
-                }
-              }
-            } catch (err) {
-              recordSdkModelFailure(candidateModel, err);
-              const msg = String(err || '');
-              if (
-                candidateModel.startsWith('gemini-4-') &&
-                (msg.includes('Free Tier') ||
-                  msg.includes('limit: 0') ||
-                  msg.includes('429'))
-              ) {
-                paidMediaCooldownUntil = Date.now() + 180000;
-              }
-            }
-          }
-        }
-      }
-      const fallbackLatencyMs = recordLatencyTelemetry(false);
-      const fallbackText = verifyAndRepairModelOutput(fallbackData.text, {
-        allowLong: allowLongOutput,
-        exactMathProof,
-      });
-      return res.json({
-        ...fallbackData,
-        citations: mergedCitations,
-        resolvedModel: `${effectiveModelId} (offline-fallback)`,
-        engineMode: 'local-synthesis',
-        latencyMs: fallbackLatencyMs,
-        tokenUsage: buildTokenUsagePayload(
-          promptInputTokensEst,
-          estimateTextTokens(fallbackText),
-          true
-        ),
-        text: fallbackText,
-      });
-    }
-
+    // 2) STREAMING SSE PATH
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, proxy-revalidate'
+    );
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
 
     let clientDisconnected = false;
     const streamAbortController = new AbortController();
@@ -3342,257 +3205,104 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
     safeSseWrite(
       `data: ${JSON.stringify({
         meta: {
-          thinkingSteps: fallbackData.thinkingSteps,
-          citations: mergedCitations,
-          followUpSuggestions: fallbackData.followUpSuggestions,
-          routedModelId: effectiveModelId,
+          requestId,
+          routedModelId: targetModel,
+          provider: modelDef?.provider || 'gemini',
+          ...(ragCitations.length > 0 ? { citations: ragCitations } : {}),
         },
       })}\n\n`
     );
 
-    const streamCleanedChunks = (rawText: string) => {
-      const cleaned = verifyAndRepairModelOutput(rawText, {
-        allowLong: allowLongOutput,
-        exactMathProof,
-        autoVerify: parsedAutoVerify,
+    try {
+      let sentAnyDelta = false;
+      const result = await streamChat({
+        requestId,
+        model: targetModel,
+        messages: chatMessages,
+        system: finalSystemInstruction,
+        params: {
+          temperature: parsedTemp,
+          maxTokens: parsedMaxTokens,
+          stream: true,
+          isReasoning: modelDef?.isReasoning,
+        },
+        signal: streamAbortController.signal,
+        onDelta: (chunkText) => {
+          if (chunkText && !clientDisconnected) {
+            sentAnyDelta = true;
+            safeSseWrite(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+          }
+        },
       });
-      const pieces = cleaned.split(/(?=[ \n])/);
-      for (let i = 0; i < pieces.length; i += 6) {
-        if (clientDisconnected) break;
+
+      if (!sentAnyDelta && result.text && !clientDisconnected) {
+        safeSseWrite(`data: ${JSON.stringify({ text: result.text })}\n\n`);
+      }
+
+      const tokenUsage: TokenUsageMetadata = {
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        totalTokens: result.inputTokens + result.outputTokens,
+        maxOutputTokens: parsedMaxTokens,
+        contextLimitTokens,
+        provider: result.provider,
+        estimated: false,
+        latencyMs: result.latencyMs,
+      };
+
+      safeSseWrite(
+        `data: ${JSON.stringify({
+          meta: {
+            requestId: result.requestId,
+            resolvedModel: result.resolvedModel,
+            routedModelId: targetModel,
+            provider: result.provider,
+            statusCode: result.statusCode,
+            finishReason: result.finishReason,
+            latencyMs: result.latencyMs,
+            tokenUsage,
+            ...(result.thinkingSteps ? { thinkingSteps: result.thinkingSteps } : {}),
+            ...(ragCitations.length > 0 ? { citations: ragCitations } : {}),
+          },
+        })}\n\n`
+      );
+      safeSseWrite('data: [DONE]\n\n');
+      safeSseEnd();
+    } catch (err) {
+      if (clientDisconnected || streamAbortController.signal.aborted) {
+        return safeSseEnd();
+      }
+      if (err instanceof ProviderApiError) {
         safeSseWrite(
           `data: ${JSON.stringify({
-            text: pieces.slice(i, i + 6).join(''),
+            error: err.details.userMessage,
+            technicalDetail: err.details,
+          })}\n\n`
+        );
+      } else {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        safeSseWrite(
+          `data: ${JSON.stringify({
+            error: formatTurkishProviderError(
+              500,
+              modelDef?.provider || 'gemini',
+              targetModel,
+              rawMsg
+            ),
+            technicalDetail: {
+              requestId,
+              httpStatus: 500,
+              provider: modelDef?.provider || 'gemini',
+              model: targetModel,
+              rawError: rawMsg,
+              userMessage: rawMsg,
+            },
           })}\n\n`
         );
       }
-    };
-
-    if (ai && canTryPaid && isInteractionsModel(fallbackLegacyId)) {
-      try {
-        const interRes = await runInteractionsTurn(
-          ai,
-          fallbackLegacyId,
-          lastUserMessage,
-          systemInstruction,
-          effectiveWebSearch,
-          hasUrlInPrompt
-        );
-        if (interRes?.text) {
-          const interLatencyMs = recordLatencyTelemetry(true);
-          safeSseWrite(
-            `data: ${JSON.stringify({
-              meta: {
-                thinkingSteps:
-                  interRes.proofSteps.length > 0
-                    ? [
-                        ...(autoRoute ? [fallbackData.thinkingSteps[0]] : []),
-                        ...interRes.proofSteps,
-                      ]
-                    : fallbackData.thinkingSteps,
-                citations: mergedCitations,
-                followUpSuggestions: fallbackData.followUpSuggestions,
-                resolvedModel: interRes.resolvedModel,
-                routedModelId: effectiveModelId,
-                latencyMs: interLatencyMs,
-              },
-            })}\n\n`
-          );
-          streamCleanedChunks(interRes.text);
-          safeSseWrite('data: [DONE]\n\n');
-          return safeSseEnd();
-        }
-      } catch (err) {
-        const msg = String(err || '');
-        if (
-          msg.includes('Free Tier') ||
-          msg.includes('limit: 0') ||
-          msg.includes('429')
-        ) {
-          paidMediaCooldownUntil = Date.now() + 120000;
-        }
-      }
+      safeSseWrite('data: [DONE]\n\n');
+      safeSseEnd();
     }
-
-    if (ai && !clientDisconnected) {
-      const standardTools = buildStandardTools();
-      for (const candidateModel of candidateModels) {
-        if (clientDisconnected) break;
-        const candidateThinking = resolveThinkingLevelForCandidate(
-          candidateModel,
-          effectiveDeepReasoning,
-          parsedReasoningLevel,
-          legacyCfgForModel.thinkingLevel
-        );
-        const perModelTimeout = isDeepReasoningActive ? 20000 : 13000;
-        const allowTemp =
-          typeof parsedTemperature === 'number' &&
-          !candidateModel.startsWith('gemini-4-');
-        const toolAttempts = standardTools ? [standardTools, undefined] : [undefined];
-
-        for (const attemptTools of toolAttempts) {
-          if (clientDisconnected) break;
-          let sentAnyStreamChunk = false;
-          try {
-            const streamResp = await ai.models.generateContentStream({
-              model: candidateModel,
-              contents: buildGeminiContents(recentMessages),
-              config: {
-                abortSignal: AbortSignal.any([
-                  streamAbortController.signal,
-                  AbortSignal.timeout(perModelTimeout),
-                ]),
-                systemInstruction,
-                maxOutputTokens: effectiveMaxOutputTokens,
-                ...(attemptTools ? { tools: attemptTools } : {}),
-                ...(allowTemp ? { temperature: parsedTemperature } : {}),
-                ...(supportsThinkingConfig(candidateModel)
-                  ? {
-                      thinkingConfig: {
-                        thinkingLevel: candidateThinking,
-                      },
-                    }
-                  : {}),
-              },
-            });
-
-            let accumulated = '';
-            let groundedCitations: CitationItem[] = [];
-            let measuredInTokens = 0;
-            let measuredOutTokens = 0;
-            for await (const chunk of streamResp) {
-              if (clientDisconnected) break;
-              const chunkUm = (chunk as { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
-              if (chunkUm?.promptTokenCount) {
-                measuredInTokens = Number(chunkUm.promptTokenCount);
-              }
-              if (chunkUm?.candidatesTokenCount) {
-                measuredOutTokens = Number(chunkUm.candidatesTokenCount);
-              }
-              const found = extractGroundingCitations(chunk);
-              if (found.length > 0) {
-                groundedCitations = found;
-              }
-              if (chunk.text) {
-                if (!sentAnyStreamChunk) {
-                  sentAnyStreamChunk = true;
-                  safeSseWrite(
-                    `data: ${JSON.stringify({
-                      meta: {
-                        thinkingSteps: fallbackData.thinkingSteps,
-                        citations:
-                          groundedCitations.length > 0
-                            ? [...ragCitations, ...groundedCitations]
-                            : mergedCitations,
-                        followUpSuggestions: fallbackData.followUpSuggestions,
-                        resolvedModel: candidateModel,
-                        routedModelId: effectiveModelId,
-                        engineMode: 'live-gemini-api',
-                      },
-                    })}\n\n`
-                  );
-                }
-                accumulated += chunk.text;
-                safeSseWrite(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
-              }
-            }
-            const cleaned = verifyAndRepairModelOutput(accumulated, {
-              allowLong: allowLongOutput,
-              exactMathProof,
-              autoVerify: parsedAutoVerify,
-            });
-            if (cleaned) {
-              const liveLatencyMs = recordLatencyTelemetry(true);
-              const inTok = measuredInTokens || promptInputTokensEst;
-              const outTok = measuredOutTokens || estimateTextTokens(cleaned);
-              incrementPlatformUsageStats({
-                providerId: 'google',
-                inputTokens: inTok,
-                outputTokens: outTok,
-              });
-              const tokenUsage = buildTokenUsagePayload(
-                inTok,
-                outTok,
-                !measuredOutTokens
-              );
-              if (cleaned.startsWith(accumulated) && cleaned.length > accumulated.length) {
-                const tailDelta = cleaned.slice(accumulated.length);
-                safeSseWrite(`data: ${JSON.stringify({ text: tailDelta })}\n\n`);
-              } else if (!sentAnyStreamChunk) {
-                streamCleanedChunks(cleaned);
-              }
-              safeSseWrite(
-                `data: ${JSON.stringify({
-                  meta: {
-                    thinkingSteps: fallbackData.thinkingSteps,
-                    citations:
-                      groundedCitations.length > 0
-                        ? [...ragCitations, ...groundedCitations]
-                        : mergedCitations,
-                    followUpSuggestions: fallbackData.followUpSuggestions,
-                    resolvedModel: candidateModel,
-                    routedModelId: effectiveModelId,
-                    engineMode: 'live-gemini-api',
-                    latencyMs: liveLatencyMs,
-                    tokenUsage,
-                  },
-                })}\n\n`
-              );
-              rememberInChatCache(
-                cleaned,
-                fallbackData.thinkingSteps,
-                groundedCitations.length > 0
-                  ? [...ragCitations, ...groundedCitations]
-                  : mergedCitations
-              );
-              safeSseWrite('data: [DONE]\n\n');
-              return safeSseEnd();
-            }
-          } catch (err) {
-            if (clientDisconnected) {
-              return safeSseEnd();
-            }
-            recordSdkModelFailure(candidateModel, err);
-            const msg = String(err || '');
-            if (
-              candidateModel.startsWith('gemini-4-') &&
-              (msg.includes('Free Tier') ||
-                msg.includes('limit: 0') ||
-                msg.includes('429'))
-            ) {
-              paidMediaCooldownUntil = Date.now() + 180000;
-            }
-            if (sentAnyStreamChunk) {
-              safeSseWrite('data: [DONE]\n\n');
-              return safeSseEnd();
-            }
-          }
-        }
-      }
-    }
-
-    const fallbackLatencyMs = recordLatencyTelemetry(false);
-    const sseFallbackUsage = buildTokenUsagePayload(
-      promptInputTokensEst,
-      estimateTextTokens(fallbackData.text),
-      true
-    );
-    safeSseWrite(
-      `data: ${JSON.stringify({
-        meta: {
-          thinkingSteps: fallbackData.thinkingSteps,
-          citations: mergedCitations,
-          followUpSuggestions: fallbackData.followUpSuggestions,
-          resolvedModel: `${effectiveModelId} (offline-fallback)`,
-          routedModelId: effectiveModelId,
-          engineMode: 'local-synthesis',
-          latencyMs: fallbackLatencyMs,
-          tokenUsage: sseFallbackUsage,
-        },
-      })}\n\n`
-    );
-    streamCleanedChunks(fallbackData.text);
-    safeSseWrite('data: [DONE]\n\n');
-    safeSseEnd();
   });
 
   // Google Paid Nano Banana 2.1 Ultra / Pro / Lite Image Synthesis & Dual-Reference Editing Endpoint
@@ -3646,6 +3356,123 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
           negativePrompt: cleanNegative,
         })
       : cleanPrompt;
+
+    const requestedImageModelStr = String(imageModel || '').trim();
+    if (
+      requestedImageModelStr.startsWith('unorouter:') ||
+      requestedImageModelStr === 'unorouter-auto-image' ||
+      (hasUnoRouterConfigured() && !NANO_BANANA_MODELS.some((m) => m.id === requestedImageModelStr))
+    ) {
+      await ensureUnoRouterFreshSync();
+      const catalog = getServerUnifiedCatalog();
+      const targetUnoImageModel =
+        requestedImageModelStr === 'unorouter-auto-image' ||
+        !requestedImageModelStr.startsWith('unorouter:')
+          ? catalog.find(
+              (m) =>
+                m.providerId === 'unorouter' &&
+                m.executable &&
+                (m.capabilities || []).includes('Image')
+            ) ||
+            catalog.find((m) => m.providerId === 'unorouter' && m.executable)
+          : catalog.find(
+              (m) =>
+                m.id === requestedImageModelStr &&
+                m.providerId === 'unorouter' &&
+                m.executable
+            );
+
+      if (!targetUnoImageModel) {
+        return res.status(400).json({
+          ok: false,
+          errorCode: 'UNOROUTER_IMAGE_MODEL_UNAVAILABLE',
+          error:
+            'Seçilen UnoRouter görsel modeli bulunamadı veya doğrulanamadı.',
+        });
+      }
+
+      try {
+        const unoImg = await executeUnoRouterImageGeneration({
+          modelId: targetUnoImageModel.id,
+          prompt: finalPrompt,
+          aspectRatio: ratio,
+        });
+        return res.status(200).json({
+          ok: true,
+          imageUrl: unoImg.imageUrl,
+          modelUsed: unoImg.resolvedModel,
+          modelId: targetUnoImageModel.id,
+          engineMode: 'live-unorouter-image',
+          caption: unoImg.caption,
+        });
+      } catch (err) {
+        return res.status(502).json({
+          ok: false,
+          errorCode: 'UNOROUTER_IMAGE_ERROR',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'UnoRouter görsel üretimi başarısız oldu.',
+        });
+      }
+    }
+
+    if (
+      requestedImageModelStr.startsWith('freellm:') ||
+      requestedImageModelStr === 'freellm-auto-image'
+    ) {
+      await ensureFreeLlmFreshSync();
+      const catalog = getServerUnifiedCatalog();
+      const targetFreeImageModel =
+        requestedImageModelStr === 'freellm-auto-image'
+          ? catalog.find(
+              (m) =>
+                m.providerId === 'freellm' &&
+                m.executable &&
+                (m.capabilities || []).includes('Image')
+            ) ||
+            catalog.find((m) => m.providerId === 'freellm' && m.executable)
+          : catalog.find(
+              (m) =>
+                m.id === requestedImageModelStr &&
+                m.providerId === 'freellm' &&
+                m.executable
+            );
+
+      if (!targetFreeImageModel) {
+        return res.status(400).json({
+          ok: false,
+          errorCode: 'FREELLM_IMAGE_MODEL_UNAVAILABLE',
+          error:
+            'Seçilen FreeLLM görsel modeli bulunamadı veya FreeLLM Secrets yapılandırılmamış.',
+        });
+      }
+
+      try {
+        const freeImg = await executeFreeLlmImageGeneration({
+          modelId: targetFreeImageModel.id,
+          prompt: finalPrompt,
+          aspectRatio: ratio,
+        });
+        return res.status(200).json({
+          ok: true,
+          imageUrl: freeImg.imageUrl,
+          modelUsed: freeImg.resolvedModel,
+          modelId: targetFreeImageModel.id,
+          engineMode: 'live-freellm-image',
+          caption: freeImg.caption,
+        });
+      } catch (err) {
+        return res.status(502).json({
+          ok: false,
+          errorCode: 'FREELLM_IMAGE_ERROR',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'FreeLLM görsel üretimi başarısız oldu.',
+        });
+      }
+    }
 
     const ai = getAiClient();
     const zeroCostActiveForImage = platformState.zeroCostPolicy.enabled;
@@ -4386,7 +4213,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
         let scriptLines: { speaker: 'SunucuA' | 'SunucuB'; line: string }[] = [
           {
             speaker: 'SunucuA',
-            line: `Luxo AI Podcast Stüdyosuna hoş geldiniz! <breath> Bugün masamızda çok heyecan verici bir konu var: ${cleanTopic}.`,
+            line: `Theo AI Podcast Stüdyosuna hoş geldiniz! <breath> Bugün masamızda çok heyecan verici bir konu var: ${cleanTopic}.`,
           },
           {
             speaker: 'SunucuB',
@@ -4403,11 +4230,14 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
         ];
 
         try {
+          const ttsScriptModel = getHealthyGoogleFallbackOrder()[0];
           const scriptResp = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: ttsScriptModel,
             contents: `"${cleanTopic}" konusu hakkında iki sunuculu (SunucuA ve SunucuB) 4 kısa replikten oluşan doğal, enerjik Türkçe mini podcast diyaloğu yaz. Her satır "SunucuA: ..." veya "SunucuB: ..." ile başlasın.`,
             config: {
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(supportsThinkingConfig(ttsScriptModel)
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
           });
           if (scriptResp.text) {
@@ -4981,7 +4811,8 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
 
   // ======================== LUXO AI V2 PLATFORM ROUTES ========================
 
-  app.get('/api/catalog', (_req, res) => {
+  app.get('/api/catalog', async (_req, res) => {
+    await ensureProvidersVerifiedFresh();
     const models = getServerUnifiedCatalog();
     const providers = getAllPlatformProviders();
     res.json({
@@ -4992,12 +4823,16 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
       requestsToday: getTodayZeroCostRequestCount(),
       logos: listAllLogoEntries(),
       lastDiscoveryAt: platformState.lastDiscoveryAt,
+      verification: getLiveVerificationDebugSummary(),
+      freellm: getFreeLlmStatusSnapshot(),
+      unorouter: getUnoRouterStatusSnapshot(),
     });
   });
 
   // Model Arena: Compare 2-4 models concurrently with measured latency & Zero Cost enforcement
   app.post('/api/arena', async (req, res) => {
     if (!checkRateLimit(req, res, 'arena', 20)) return;
+    await ensureProvidersVerifiedFresh();
     const { prompt, modelIds, systemContext, knowledgeDocIds } = req.body || {};
     const cleanPrompt = sanitizeLuxoBrand(String(prompt || '').trim());
     if (!cleanPrompt) {
@@ -5026,7 +4861,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
     }
 
     const sysInst = [
-      'You are Luxo AI competing in a transparent multi-model comparison Arena. Deliver an accurate, concise, well-structured answer.',
+      'You are Theo AI competing in a transparent multi-model comparison Arena. Deliver an accurate, concise, well-structured answer.',
       systemContext ? String(systemContext).slice(0, 2000) : '',
       ragContext,
     ]
@@ -5044,7 +4879,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
           modelId: id,
           modelName: entry?.name || id,
           providerId: entry?.providerId || 'unknown',
-          logoPath: entry?.logoPath || '/logos/luxo.svg',
+          logoPath: entry?.logoPath || '/logos/theo.svg',
           content: '',
           latencyMs: Date.now() - startedAt,
           error: policy.message,
@@ -5739,7 +5574,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
         res
           .status(200)
           .set({ 'Content-Type': 'text/html; charset=utf-8' })
-          .send('<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Luxo AI</title></head><body><div id="root"></div></body></html>');
+          .send('<!doctype html><html lang="tr"><head><meta charset="utf-8"><title>Theo AI</title></head><body><div id="root"></div></body></html>');
       }
     });
   }
@@ -5989,7 +5824,7 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
             typeof msg.activeModelId === 'string' &&
             msg.activeModelId in LUXO_MODELS
               ? (msg.activeModelId as LuxoModelId)
-              : 'gemini-4-argon',
+              : DEFAULT_WORKING_MODEL_ID,
           isTyping: false,
           joinedAt: now,
           updatedAt: now,
@@ -6136,12 +5971,19 @@ Bu hedefi doğrudan sistem yönergesine eklenecek keskin, ölçülebilir 1 cüml
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Luxo AI server + WebSocket collab listening on http://localhost:${PORT}`);
+    console.log(`Theo AI server + WebSocket collab listening on http://localhost:${PORT}`);
+    // Live-verify all configured AI providers & run initial live model diagnostic report
+    verifyAllConfiguredProviders({ force: true })
+      .then(async () => {
+        console.log('[Diagnostics] Running automatic startup model diagnostics and latency benchmarks...');
+        await runLiveModelDiagnostics({ forceVerify: false }).catch(() => {});
+      })
+      .catch(() => {});
     // Automatically maintain & self-heal public HTTPS gateway in background
     ensurePublicTunnelRunning(PORT, true)
       .then((url) => {
         if (url) {
-          console.log(`Luxo AI Public Zero-Login Gateway ready: ${url}`);
+          console.log(`Theo AI Public Zero-Login Gateway ready: ${url}`);
         }
       })
       .catch(() => {});

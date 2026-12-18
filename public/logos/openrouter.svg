@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#18181B"/>
-  <path d="M16 32h10l10-12h12" stroke="#A78BFA" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M16 32h10l10 12h12" stroke="#60A5FA" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="16" cy="32" r="4" fill="#F8FAFC"/>
-  <circle cx="48" cy="20" r="4" fill="#A78BFA"/>
-  <circle cx="48" cy="44" r="4" fill="#60A5FA"/>
-</svg>
+<svg fill="#8b5cf6" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>OpenRouter</title><path d="M18.654 3.87a5.087 5.087 0 110 10.174L23.7 19.09c.64.641.187 1.737-.72 1.737H8.48a8.479 8.479 0 010-16.958h10.175zM8.479 7.26a5.087 5.087 0 100 10.176 5.087 5.087 0 000-10.175z"></path></svg>

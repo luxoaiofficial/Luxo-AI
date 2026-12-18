@@ -59,8 +59,15 @@ export const ModelArenaView: React.FC<ModelArenaViewProps> = ({
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>(
     defaultCandidates.length >= 2
       ? defaultCandidates
-      : ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
+      : ['gemini-3-1-flash-lite', 'gemini-3-5-flash-lite']
   );
+  const hasManualModelEditRef = React.useRef(false);
+  React.useEffect(() => {
+    if (hasManualModelEditRef.current) return;
+    if (defaultCandidates.length >= 2) {
+      setSelectedModelIds(defaultCandidates);
+    }
+  }, [defaultCandidates]);
   const [prompt, setPrompt] = useState('');
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -69,14 +76,30 @@ export const ModelArenaView: React.FC<ModelArenaViewProps> = ({
     arenaHistory[0] || null
   );
 
+  const sortedCatalogModels = React.useMemo(() => {
+    return catalogModels
+      .filter(
+        (m) =>
+          m.executable === true &&
+          m.enabled !== false &&
+          (!zeroCostEnabled || m.zeroCostAllowed) &&
+          (!Array.isArray(m.capabilities) ||
+            m.capabilities.length === 0 ||
+            !m.capabilities.every((c) => c === 'Embedding' || c === 'Audio'))
+      )
+      .sort((a, b) => {
+        if (a.providerId === 'google' && b.providerId !== 'google') return -1;
+        if (b.providerId === 'google' && a.providerId !== 'google') return 1;
+        return 0;
+      });
+  }, [catalogModels, zeroCostEnabled]);
+
   const handleAddModel = () => {
     if (selectedModelIds.length >= 4) return;
-    const unused = catalogModels.find(
-      (m) =>
-        !selectedModelIds.includes(m.id) &&
-        m.executable &&
-        (!zeroCostEnabled || m.zeroCostAllowed)
-    ) || catalogModels.find((m) => !selectedModelIds.includes(m.id));
+    hasManualModelEditRef.current = true;
+    const unused = sortedCatalogModels.find(
+      (m) => !selectedModelIds.includes(m.id)
+    );
     if (unused) {
       setSelectedModelIds((prev) => [...prev, unused.id]);
     }
@@ -84,6 +107,7 @@ export const ModelArenaView: React.FC<ModelArenaViewProps> = ({
 
   const handleRemoveModel = (idx: number) => {
     if (selectedModelIds.length <= 2) return;
+    hasManualModelEditRef.current = true;
     setSelectedModelIds((prev) => prev.filter((_, i) => i !== idx));
   };
 
@@ -207,15 +231,17 @@ export const ModelArenaView: React.FC<ModelArenaViewProps> = ({
                     aria-label={`Arena slot ${idx + 1} model`}
                     value={mId}
                     onChange={(e) => {
+                      hasManualModelEditRef.current = true;
                       const next = [...selectedModelIds];
                       next[idx] = e.target.value;
                       setSelectedModelIds(next);
                     }}
                     className="flex-1 min-w-0 bg-transparent text-xs font-medium text-slate-900 dark:text-slate-100 px-2 py-1 focus:outline-hidden cursor-pointer truncate"
                   >
-                    {catalogModels.map((m) => (
+                    {sortedCatalogModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name} ({m.providerLabel}
+                        {m.executable ? ' · Hazır' : ''}
                         {zeroCostEnabled && !m.zeroCostAllowed
                           ? ' · Blocked'
                           : ''}

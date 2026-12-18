@@ -1,4 +1,4 @@
-import type { AiProviderId } from '../types/luxo';
+import type { AiProviderId } from '../types/luxo.ts';
 
 export interface LogoRegistryEntry {
   key: string;
@@ -15,14 +15,14 @@ export interface LogoRegistryEntry {
 export const LOGO_REGISTRY: Record<string, LogoRegistryEntry> = {
   luxo: {
     key: 'luxo',
-    label: 'Luxo AI',
-    logoPath: '/logos/luxo.svg',
-    alt: 'Luxo AI workspace logo',
+    label: 'Theo AI',
+    logoPath: '/logos/theo.svg',
+    alt: 'Theo AI workspace logo',
     aspectRatio: '1:1',
-    accentColor: '#7c3aed',
+    accentColor: '#6366f1',
     darkSurfaceBg: 'bg-[#171926]',
     lightSurfaceBg: 'bg-neutral-100',
-    fallbackGlyph: 'LX',
+    fallbackGlyph: 'TH',
   },
   google: {
     key: 'google',
@@ -45,6 +45,39 @@ export const LOGO_REGISTRY: Record<string, LogoRegistryEntry> = {
     darkSurfaceBg: 'bg-[#141e33]',
     lightSurfaceBg: 'bg-blue-50',
     fallbackGlyph: 'GM',
+  },
+  gemma: {
+    key: 'gemma',
+    label: 'Google Gemma',
+    logoPath: '/logos/gemma.svg',
+    alt: 'Google Gemma logo',
+    aspectRatio: '1:1',
+    accentColor: '#446eff',
+    darkSurfaceBg: 'bg-[#141e33]',
+    lightSurfaceBg: 'bg-blue-50',
+    fallbackGlyph: 'GE',
+  },
+  zai: {
+    key: 'zai',
+    label: 'Z.ai GLM',
+    logoPath: '/logos/zai.svg',
+    alt: 'Z.ai GLM logo',
+    aspectRatio: '1:1',
+    accentColor: '#3b82f6',
+    darkSurfaceBg: 'bg-[#141e33]',
+    lightSurfaceBg: 'bg-blue-50',
+    fallbackGlyph: 'ZA',
+  },
+  liquid: {
+    key: 'liquid',
+    label: 'LiquidAI',
+    logoPath: '/logos/liquid.svg',
+    alt: 'LiquidAI logo',
+    aspectRatio: '1:1',
+    accentColor: '#0ea5e9',
+    darkSurfaceBg: 'bg-[#10212e]',
+    lightSurfaceBg: 'bg-sky-50',
+    fallbackGlyph: 'LQ',
   },
   openai: {
     key: 'openai',
@@ -100,6 +133,28 @@ export const LOGO_REGISTRY: Record<string, LogoRegistryEntry> = {
     darkSurfaceBg: 'bg-[#171b2e]',
     lightSurfaceBg: 'bg-indigo-50',
     fallbackGlyph: 'OR',
+  },
+  freellm: {
+    key: 'freellm',
+    label: 'FreeLLM API',
+    logoPath: '/logos/freellm.svg',
+    alt: 'FreeLLM API logo',
+    aspectRatio: '1:1',
+    accentColor: '#0d9488',
+    darkSurfaceBg: 'bg-[#0f2422]',
+    lightSurfaceBg: 'bg-teal-50',
+    fallbackGlyph: 'FL',
+  },
+  unorouter: {
+    key: 'unorouter',
+    label: 'UnoRouter',
+    logoPath: '/logos/unorouter.svg',
+    alt: 'UnoRouter gateway logo',
+    aspectRatio: '1:1',
+    accentColor: '#228b3b',
+    darkSurfaceBg: 'bg-[#1b1a18]',
+    lightSurfaceBg: 'bg-emerald-50',
+    fallbackGlyph: 'UR',
   },
   groq: {
     key: 'groq',
@@ -301,12 +356,21 @@ export function resolveLogoForEntity(input: {
   }
 
   const mId = String(input.modelId || '').toLowerCase();
+  if (
+    mId === 'luxo-auto-router' ||
+    (mId.startsWith('luxo-') && !mId.includes('luna') && !mId.includes('sol'))
+  ) {
+    return LOGO_REGISTRY.luxo;
+  }
   if (mId.includes('llama') || mId.startsWith('meta-')) return LOGO_REGISTRY.meta;
   if (mId.includes('claude') || mId.startsWith('anthropic/')) return LOGO_REGISTRY.claude;
   if (mId.includes('gpt-') || mId.includes('chatgpt') || mId.startsWith('openai/') || mId.startsWith('o1') || mId.startsWith('o3') || mId.startsWith('o4')) {
     return LOGO_REGISTRY.openai;
   }
-  if (mId.includes('gemini') || mId.includes('gemma') || mId.includes('antigravity') || mId.includes('deep-research')) {
+  if (mId.includes('gemma')) {
+    return LOGO_REGISTRY.gemma;
+  }
+  if (mId.includes('gemini') || mId.includes('antigravity') || mId.includes('deep-research')) {
     return LOGO_REGISTRY.gemini;
   }
   if (mId.includes('deepseek')) return LOGO_REGISTRY.deepseek;
@@ -316,8 +380,11 @@ export function resolveLogoForEntity(input: {
   if (mId.includes('qwen') || mId.includes('qwq')) return LOGO_REGISTRY.qwen;
   if (mId.includes('grok')) return LOGO_REGISTRY.grok;
   if (mId.includes('nvidia') || mId.includes('nemotron')) return LOGO_REGISTRY.nvidia;
+  if (mId.includes('z-ai') || mId.includes('glm')) return LOGO_REGISTRY.zai;
+  if (mId.includes('liquid') || mId.includes('lfm')) return LOGO_REGISTRY.liquid;
   if (mId.includes('cohere') || mId.includes('command-')) return LOGO_REGISTRY.cohere;
   if (mId.includes('perplexity') || mId.includes('sonar')) return LOGO_REGISTRY.perplexity;
+  if (mId.includes('openrouter')) return LOGO_REGISTRY.openrouter;
   if (mId.includes('luna')) return LOGO_REGISTRY.luna;
   if (mId.includes('sol')) return LOGO_REGISTRY.sol;
   if (mId.includes('veo') || mId.includes('nano-banana') || mId.includes('imagen')) return LOGO_REGISTRY.media;
@@ -327,6 +394,8 @@ export function resolveLogoForEntity(input: {
   if (mId.startsWith('cloudflare:')) return LOGO_REGISTRY.cloudflare;
   if (mId.startsWith('sambanova:')) return LOGO_REGISTRY.sambanova;
   if (mId.startsWith('huggingface:')) return LOGO_REGISTRY.huggingface;
+  if (mId.startsWith('freellm:')) return LOGO_REGISTRY.freellm;
+  if (mId.startsWith('unorouter:')) return LOGO_REGISTRY.unorouter;
 
   const pKey = String(input.provider || '').trim().toLowerCase();
   if (pKey && LOGO_REGISTRY[pKey]) {

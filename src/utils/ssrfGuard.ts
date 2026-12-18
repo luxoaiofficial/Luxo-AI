@@ -96,6 +96,39 @@ export function validateCustomProviderUrl(rawUrl: string): SsrfValidationResult 
   };
 }
 
+export function normalizeOpenAiBaseUrls(rawUrl: string): {
+  valid: boolean;
+  reason?: string;
+  rootUrl?: string;
+  v1BaseUrl?: string;
+  modelsEndpoint?: string;
+  chatCompletionsEndpoint?: string;
+  imagesGenerationsEndpoint?: string;
+  embeddingsEndpoint?: string;
+} {
+  const check = validateCustomProviderUrl(rawUrl);
+  if (!check.valid || !check.normalizedUrl) {
+    return { valid: false, reason: check.reason };
+  }
+  const clean = check.normalizedUrl.replace(/\/+$/, '');
+  const trimmedEndpoint = clean.replace(
+    /\/(chat\/completions|completions|models|images\/generations|embeddings)$/i,
+    ''
+  );
+  const v1BaseUrl = /\/v\d+$/i.test(trimmedEndpoint) || /\/openai\/v1$/i.test(trimmedEndpoint)
+    ? trimmedEndpoint
+    : `${trimmedEndpoint}/v1`;
+  return {
+    valid: true,
+    rootUrl: trimmedEndpoint,
+    v1BaseUrl,
+    modelsEndpoint: `${v1BaseUrl}/models`,
+    chatCompletionsEndpoint: `${v1BaseUrl}/chat/completions`,
+    imagesGenerationsEndpoint: `${v1BaseUrl}/images/generations`,
+    embeddingsEndpoint: `${v1BaseUrl}/embeddings`,
+  };
+}
+
 export const ENV_VAR_NAME_REGEX = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 export function isValidSecretEnvVarName(name: string): boolean {

@@ -730,7 +730,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center pt-4 sm:pt-16 px-2.5 sm:px-4 bg-black/55 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-[60] flex items-start justify-center pt-4 sm:pt-16 px-2.5 sm:px-4 bg-black/55 backdrop-blur-xs select-none"
     >
       <div className="w-full max-w-2xl bg-white dark:bg-[#1e1f23] rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden flex flex-col max-h-[88vh] sm:max-h-[84vh]">
         {/* Search Input Row */}

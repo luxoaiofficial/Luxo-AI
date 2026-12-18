@@ -20,7 +20,7 @@ interface AuthContext {
 }
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
-const ADMIN_EMAIL = 'luxoaiofficial@gmail.com';
+const ADMIN_EMAIL = 'theoaiofficial@gmail.com';
 
 function isValidId(id: unknown): boolean {
   return (
@@ -175,7 +175,7 @@ test('firestore.rules enforces Eight Pillars and matches all 11 firebase-bluepri
   );
   assert.ok(rulesSource.includes('request.auth.token.email_verified == true'));
   assert.ok(
-    rulesSource.includes("request.auth.token.email == 'luxoaiofficial@gmail.com'")
+    rulesSource.includes("request.auth.token.email == 'theoaiofficial@gmail.com'")
   );
   assert.ok(!rulesSource.includes('email is string'), 'Zero email PII stored in rules');
 
@@ -188,19 +188,25 @@ test('firestore.rules enforces Eight Pillars and matches all 11 firebase-bluepri
     );
   }
 
-  assert.equal(
-    blueprint.entities.ChatRecord.properties.modelId.enum.length,
-    LUXO_MODEL_IDS.length,
-    'firebase-blueprint.json ChatRecord.modelId enum count must match LUXO_MODEL_IDS'
+  const modelIdPattern =
+    blueprint.entities.ChatRecord.properties.modelId.pattern;
+  assert.ok(
+    typeof modelIdPattern === 'string' && modelIdPattern.length > 0,
+    'firebase-blueprint.json ChatRecord.modelId must define a validation pattern'
   );
+  assert.ok(
+    rulesSource.includes('function isValidModelId(id)'),
+    'firestore.rules must define isValidModelId validator'
+  );
+  assert.ok(
+    rulesSource.includes(`id.matches('${modelIdPattern}')`),
+    'firestore.rules isValidModelId regex must match firebase-blueprint.json pattern'
+  );
+  const modelIdRegex = new RegExp(modelIdPattern);
   for (const modelId of LUXO_MODEL_IDS) {
     assert.ok(
-      blueprint.entities.ChatRecord.properties.modelId.enum.includes(modelId),
-      `firebase-blueprint.json must include ${modelId}`
-    );
-    assert.ok(
-      rulesSource.includes(`'${modelId}'`),
-      `firestore.rules must allow ${modelId} in ChatRecord`
+      modelIdRegex.test(modelId),
+      `ChatRecord modelId pattern must allow ${modelId}`
     );
   }
 
@@ -477,4 +483,41 @@ test('Firebase blueprint and firestore.rules declare hardened LangdockWorkspaceI
   assert.ok(rulesSource.includes('match /workspaceItems/{itemId}'));
   assert.ok(rulesSource.includes("data.itemType in ['assistant', 'prompt', 'knowledge', 'workflow', 'integration']"));
 });
+
+test('Firestore rules enforce strict owner-only isolation and client uses pagination, batching, and indexes', () => {
+  assert.ok(
+    rulesSource.includes('match /publicProfiles/{userId}') &&
+      rulesSource.includes('userId == request.auth.uid') &&
+      rulesSource.includes('resource.data.uid == request.auth.uid'),
+    'publicProfiles must restrict get and list strictly to the owning user'
+  );
+  assert.ok(
+    rulesSource.includes('match /feedback/{feedbackId}') &&
+      rulesSource.includes('resource != null') &&
+      rulesSource.includes('existing().authorId == request.auth.uid'),
+    'feedback get rule must guard resource != null before reading existing()'
+  );
+  assert.ok(
+    rulesSource.includes('existing().createdBy == request.auth.uid'),
+    'events and announcements reads must require admin or owner createdBy'
+  );
+
+  const firebaseClientSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/firebase.ts'),
+    'utf-8'
+  );
+  assert.ok(firebaseClientSource.includes('limit(boundedLimit)'));
+  assert.ok(firebaseClientSource.includes('startAfter('));
+  assert.ok(firebaseClientSource.includes('writeBatch(db)'));
+  assert.ok(firebaseClientSource.includes('verifiedParentDocUids'));
+
+  const indexesJson = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firestore.indexes.json'), 'utf-8')
+  );
+  assert.ok(Array.isArray(indexesJson.indexes) && indexesJson.indexes.length >= 6);
+  assert.ok(
+    indexesJson.indexes.some((idx: { collectionGroup: string }) => idx.collectionGroup === 'chats')
+  );
+});
+
 

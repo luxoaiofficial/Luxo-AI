@@ -1,10 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart2,
   Bell,
   BookOpen,
   Bot,
   Brain,
   Calendar,
+  ChevronDown,
+  ChevronUp,
+  ChevronsUpDown,
   Clock,
   Columns2,
   Compass,
@@ -17,11 +21,9 @@ import {
   Laptop,
   LayoutDashboard,
   Lock,
-  LogOut,
   Mail,
   MessageSquarePlus,
   Mic,
-  Moon,
   PanelLeftClose,
   Play,
   Plus,
@@ -30,10 +32,10 @@ import {
   ShieldCheck,
   Sparkles,
   SquarePen,
-  Sun,
   ToggleLeft,
   ToggleRight,
   Trash2,
+  User as UserIcon,
   Workflow,
   X,
 } from 'lucide-react';
@@ -45,20 +47,13 @@ import {
   ProviderConnectionStatusMap,
   ScheduledRoutine,
 } from '../types/luxo';
-import {
-  LUXO_MODELS,
-  PUBLIC_CHAT_MODEL_IDS,
-  sanitizeLuxoBrand,
-} from '../utils/luxoLogic';
-import {
-  DEFAULT_PROVIDER_STATUS,
-  isModelExecutableWithProviders,
-} from '../utils/tokenLimitsEngine';
+import { LUXO_MODELS, sanitizeLuxoBrand } from '../utils/luxoLogic';
+import { DEFAULT_WORKING_MODEL_ID } from '../utils/tokenLimitsEngine';
 import {
   searchSidebarChats,
   type SidebarChatSearchResult,
 } from '../utils/sidebarChatSearch';
-import { LuxoLogo, ModelBrandAvatar } from './LuxoLogo';
+import { ModelBrandAvatar, TheoLogo } from './LuxoLogo';
 
 interface SidebarDrawerProps {
   isOpen: boolean;
@@ -95,6 +90,8 @@ interface SidebarDrawerProps {
   onOpenProjects: () => void;
   onOpenStudio: () => void;
   onOpenSettings: (subModal?: string) => void;
+  onOpenAccountModal?: () => void;
+  onOpenSettingsSheet?: () => void;
   onOpenKeyboardShortcuts?: () => void;
   onOpenFeedback?: () => void;
   unreadNotificationCount?: number;
@@ -105,6 +102,9 @@ interface SidebarDrawerProps {
   onToggleRoutine: (id: string) => void;
   onAddRoutine: (routine: Omit<ScheduledRoutine, 'id'>) => void;
   onRunRoutineNow: (routine: ScheduledRoutine) => void;
+  hasMoreChats?: boolean;
+  isLoadingMoreChats?: boolean;
+  onLoadMoreChats?: () => void;
   user: LuxoUser;
   providerStatus?: ProviderConnectionStatusMap;
   isDarkTheme?: boolean;
@@ -169,12 +169,9 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenWorkflows,
   onOpenAdmin,
   isAdminUser = false,
-  zeroCostEnabled = false,
-  connectedProviderCount,
   onOpenImages,
   onOpenDashboard,
   onOpenVoiceCommands,
-  onSignOut,
   onOpenEvolution,
   onOpenHub,
   onOpenContentStudio,
@@ -184,45 +181,56 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenProjects,
   onOpenStudio,
   onOpenSettings,
+  onOpenAccountModal,
+  onOpenSettingsSheet,
   onOpenKeyboardShortcuts,
   onOpenFeedback,
   unreadNotificationCount = 0,
   onOpenNotifications,
-  onSelectModel,
   onOpenAuthModal,
   routines,
   onToggleRoutine,
   onAddRoutine,
   onRunRoutineNow,
+  hasMoreChats = false,
+  isLoadingMoreChats = false,
+  onLoadMoreChats,
   user,
-  providerStatus = DEFAULT_PROVIDER_STATUS,
-  isDarkTheme,
-  onToggleTheme,
 }) => {
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const [activeTab, setActiveTab] = useState<'chats' | 'routines'>('chats');
+  const [seeMoreOpen, setSeeMoreOpen] = useState(false);
   const [showAllChats, setShowAllChats] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
+
   const [showScheduledModal, setShowScheduledModal] = useState(false);
   const [showNewRoutineForm, setShowNewRoutineForm] = useState(false);
   const [newRoutineTitle, setNewRoutineTitle] = useState('');
   const [newRoutineTime, setNewRoutineTime] = useState('Her gün 09:00');
   const [newRoutinePrompt, setNewRoutinePrompt] = useState('');
   const [newRoutineModel, setNewRoutineModel] =
-    useState<LuxoModelId>('luxo-flash');
-  const activeRoutinesCount = routines.filter((r) => r.active).length;
+    useState<LuxoModelId>(DEFAULT_WORKING_MODEL_ID);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [userMenuOpen]);
 
   const isSearching = searchQuery.trim().length > 0;
   const searchResults = useMemo(
     () => searchSidebarChats(chats, searchQuery),
     [chats, searchQuery]
   );
-  const totalMatchCount = isSearching
-    ? searchResults.reduce((acc, item) => acc + item.matchCount, 0)
-    : 0;
   const visibleResults =
     isSearching || showAllChats ? searchResults : searchResults.slice(0, 12);
-
   const groupedChats = useMemo(
     () => (isSearching ? [] : groupChatsChronologically(visibleResults)),
     [isSearching, visibleResults]
@@ -244,47 +252,55 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
     setShowNewRoutineForm(false);
   };
 
+  const userDisplayLabel = user.isGuest
+    ? 'Giriş Yap'
+    : user.email || user.name || 'Theo Kullanıcısı';
+
+  const userInitial = (user.email || user.name || 'T').charAt(0).toUpperCase();
+
   return (
     <>
       {isOpen && (
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-black/40 backdrop-blur-xs z-40 lg:hidden transition-opacity duration-200"
+          className="fixed inset-0 bg-black/55 z-40 lg:hidden transition-opacity duration-200"
           aria-hidden="true"
         />
       )}
 
       <aside
         data-testid="workspace-sidebar-rail"
-        className={`fixed lg:static top-0 left-0 bottom-0 h-[100dvh] lg:h-full max-h-[100dvh] bg-[#f8fafc] dark:bg-[#111420] z-50 lg:z-20 flex flex-col justify-between border-r border-slate-200/80 dark:border-slate-800/80 overflow-hidden transition-all duration-200 ease-out shrink-0 ${
+        className={`fixed lg:static top-0 left-0 bottom-0 h-[100dvh] lg:h-full max-h-[100dvh] bg-[#f5f4ef] dark:bg-[#232220] text-[#1b1a18] dark:text-[#e6e4dc] z-50 lg:z-20 flex flex-col justify-between border-r border-stone-200 dark:border-[#34322e] overflow-hidden transition-all duration-200 ease-out shrink-0 ${
           isOpen
-            ? 'translate-x-0 w-[290px] max-w-[85vw] visible shadow-2xl lg:shadow-none'
+            ? 'translate-x-0 w-[290px] max-w-[82vw] visible shadow-2xl lg:shadow-none'
             : '-translate-x-full invisible pointer-events-none w-[290px]'
         } ${
           isDesktopOpen
-            ? 'lg:translate-x-0 lg:w-[264px] lg:visible lg:pointer-events-auto'
+            ? 'lg:translate-x-0 lg:w-[272px] lg:visible lg:pointer-events-auto'
             : 'lg:w-0 lg:border-r-0 lg:-translate-x-full lg:invisible lg:pointer-events-none'
         }`}
       >
-        {/* Top Brand + New Chat + Search */}
-        <div className="p-3 pb-2 shrink-0 space-y-2">
-          <div className="flex items-center justify-between px-1">
+        {/* Top Brand Bar matching Screenshots 195335 / 195342 */}
+        <div className="px-4 pt-4 pb-2 shrink-0">
+          <div className="flex items-center justify-between mb-4">
             <button
               type="button"
               onClick={() => {
                 if (onOpenHome) {
                   onOpenHome();
-                  onClose();
+                } else {
+                  onNewChat();
                 }
+                onClose();
               }}
               className="flex items-center gap-2 min-w-0 cursor-pointer text-left"
             >
-              <LuxoLogo
-                className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0"
-                size={20}
+              <TheoLogo
+                className="w-6 h-6 text-[#1b1a18] dark:text-[#f3f2ee] shrink-0"
+                size={24}
               />
-              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight truncate">
-                Luxo AI
+              <span className="font-serif text-[23px] font-normal text-[#1b1a18] dark:text-[#f3f2ee] tracking-tight leading-none truncate">
+                Theo
               </span>
             </button>
 
@@ -294,836 +310,674 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   type="button"
                   data-testid="sidebar-collapse-desktop-btn"
                   onClick={onToggleDesktop}
-                  className="hidden lg:flex w-8 h-8 rounded-lg items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition cursor-pointer"
+                  className="hidden lg:flex w-8 h-8 rounded-lg items-center justify-center text-stone-500 hover:text-stone-900 dark:text-[#9e9b94] dark:hover:text-white hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer"
                   aria-label="Kenar Çubuğunu Daralt"
                   title="Kenar Çubuğunu Daralt"
                 >
-                  <PanelLeftClose className="w-4 h-4" />
+                  <PanelLeftClose className="w-4.5 h-4.5" />
                 </button>
               )}
               <button
                 type="button"
                 onClick={onClose}
-                className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition cursor-pointer"
+                className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 dark:text-[#9e9b94] dark:hover:text-white hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer"
                 aria-label="Menüyü Kapat"
               >
-                <X className="w-4 h-4" />
+                <PanelLeftClose className="w-4.5 h-4.5" />
               </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="sidebar-main-new-chat-btn"
-            onClick={() => {
-              onNewChat();
-              onClose();
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-semibold text-xs transition cursor-pointer shadow-xs"
-          >
-            <span className="flex items-center gap-2">
-              <SquarePen className="w-3.5 h-3.5" />
-              <span>Yeni Sohbet</span>
-            </span>
-            <span className="text-[10px] opacity-75 font-mono">⌘N</span>
-          </button>
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              data-testid="sidebar-chat-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Sohbetlerde ara..."
-              aria-label="Geçmiş sohbet ve mesajlarda ara"
-              className="w-full pl-8 pr-7 py-1.5 bg-white dark:bg-[#0b0d14] border border-slate-200/80 dark:border-slate-800 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:border-violet-500"
-            />
-            {isSearching && (
-              <button
-                type="button"
-                data-testid="sidebar-chat-search-clear"
-                onClick={() => {
-                  setSearchQuery('');
-                  searchInputRef.current?.focus();
-                }}
-                aria-label="Aramayı temizle"
-                className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          {isSearching && (
-            <div
-              data-testid="sidebar-chat-search-summary"
-              className="flex items-center justify-between px-1 text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums"
+          {/* Primary Clean Navigation List matching Screenshots 195335 / 195342 */}
+          <nav aria-label="Ana Kenar Çubuğu Menüsü" className="space-y-0.5">
+            <button
+              type="button"
+              data-testid="sidebar-main-new-chat-btn"
+              onClick={() => {
+                onNewChat();
+                onClose();
+              }}
+              className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer text-left"
             >
-              <span>
-                {searchResults.length} sohbet · {totalMatchCount} eşleşme
+              <MessageSquarePlus className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
+              <span>New Chat</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-nav-arena-btn"
+              onClick={() => {
+                if (onOpenArena) {
+                  onOpenArena();
+                } else {
+                  onOpenModels?.();
+                }
+                onClose();
+              }}
+              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal transition cursor-pointer text-left ${
+                currentView === 'arena'
+                  ? 'bg-stone-200/90 dark:bg-[#2f2e2a] text-[#1b1a18] dark:text-white font-medium'
+                  : 'text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-200/70 dark:hover:bg-[#2d2c28]'
+              }`}
+            >
+              <BarChart2 className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
+              <span>Leaderboard</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-notifications-btn"
+              onClick={() => {
+                onOpenNotifications?.();
+                onClose();
+              }}
+              className="w-full flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer text-left"
+            >
+              <span className="flex items-center gap-3">
+                <Bell className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
+                <span>Inbox</span>
               </span>
-            </div>
-          )}
+              {unreadNotificationCount > 0 && (
+                <span className="w-2 h-2 rounded-full bg-[#3cc746] shrink-0" />
+              )}
+            </button>
 
-          <div
-            role="tablist"
-            aria-label="Kenar çubuğu sekmeleri"
-            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-[#0b0d14] border border-slate-200/60 dark:border-slate-800/80"
-          >
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === 'chats'}
-              data-testid="sidebar-tab-chats"
-              onClick={() => setActiveTab('chats')}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                activeTab === 'chats'
-                  ? 'bg-white dark:bg-[#181c2b] text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
+              data-testid="sidebar-search-toggle-btn"
+              onClick={() => {
+                setSearchOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setTimeout(() => searchInputRef.current?.focus(), 40);
+                  } else {
+                    setSearchQuery('');
+                  }
+                  return next;
+                });
+              }}
+              className={`w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal transition cursor-pointer text-left ${
+                searchOpen
+                  ? 'bg-stone-200/80 dark:bg-[#2d2c28]'
+                  : 'hover:bg-stone-200/70 dark:hover:bg-[#2d2c28]'
+              } text-[#1b1a18] dark:text-[#e6e4dc]`}
             >
-              Sohbetler
+              <Search className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
+              <span>Search</span>
             </button>
+
+            {searchOpen && (
+              <div className="px-1 py-1.5">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    data-testid="sidebar-chat-search-input"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Sohbetlerde ara..."
+                    aria-label="Geçmiş sohbet ve mesajlarda ara"
+                    className="w-full pl-8 pr-7 py-1.5 bg-white dark:bg-[#1b1a18] border border-stone-200 dark:border-[#383631] rounded-xl text-xs text-stone-900 dark:text-[#f3f2ee] placeholder:text-stone-400 focus:outline-hidden focus:border-stone-500"
+                  />
+                  {isSearching && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-chat-search-clear"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      aria-label="Aramayı temizle"
+                      className="w-6 h-6 rounded-md flex items-center justify-center text-stone-400 hover:text-stone-700 dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === 'routines'}
-              data-testid="sidebar-tab-routines"
-              onClick={() => setActiveTab('routines')}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer tabular-nums ${
-                activeTab === 'routines'
-                  ? 'bg-white dark:bg-[#181c2b] text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
+              data-testid="sidebar-see-more-btn"
+              aria-expanded={seeMoreOpen}
+              onClick={() => setSeeMoreOpen((v) => !v)}
+              className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal text-stone-500 dark:text-[#8c8981] hover:text-stone-800 dark:hover:text-[#d6d3cb] hover:bg-stone-200/50 dark:hover:bg-[#2a2926] transition cursor-pointer text-left"
             >
-              Rutinler ({activeRoutinesCount})
+              {seeMoreOpen ? (
+                <ChevronUp className="w-4.5 h-4.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4.5 h-4.5 shrink-0" />
+              )}
+              <span>See more</span>
             </button>
-          </div>
+          </nav>
         </div>
 
-        {/* Scrollable Workspace Links & Chronological Chats */}
-        <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-4 min-h-0">
-          {activeTab === 'routines' ? (
-            <div className="space-y-2" data-testid="sidebar-routines-list">
-              {routines.map((routine) => {
-                const rModel =
-                  LUXO_MODELS[routine.modelId] || LUXO_MODELS['luxo-flash'];
-                return (
-                  <div
-                    key={routine.id}
-                    className="p-2.5 rounded-xl bg-white dark:bg-[#1c1d22] border border-neutral-200/80 dark:border-neutral-800 space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
-                          {routine.title}
+        {/* Expandable Workspaces & Chat History (revealed when Search or See more is opened) */}
+        <div className="flex-1 overflow-y-auto px-3 py-1 space-y-3 min-h-0">
+          {(seeMoreOpen || searchOpen || isSearching) && (
+            <>
+              {/* Chats List */}
+              <div className="space-y-2 pt-1" data-testid="sidebar-chat-list">
+                {!isSearching ? (
+                  <>
+                    {groupedChats.map((bucket) => (
+                      <div key={bucket.label} className="space-y-0.5">
+                        <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-[#78756e]">
+                          {bucket.label}
                         </div>
-                        <div className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
-                          {routine.time} · {rModel.name}
-                        </div>
+                        {bucket.items.map(({ chat }) => (
+                          <div
+                            key={chat.id}
+                            className={`group px-1.5 py-0.5 rounded-xl text-xs transition flex items-center justify-between gap-1 ${
+                              activeChatId === chat.id
+                                ? 'bg-stone-200 dark:bg-[#2e2d29] text-[#1b1a18] dark:text-white font-medium'
+                                : 'text-stone-700 dark:text-[#c8c5bd] hover:bg-stone-200/60 dark:hover:bg-[#2b2a27]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              data-testid={`sidebar-chat-item-${chat.id}`}
+                              onClick={() => {
+                                onSelectChat(chat.id);
+                                onClose();
+                              }}
+                              className="flex-1 min-w-0 text-left px-1.5 py-1.5 truncate cursor-pointer"
+                            >
+                              {sanitizeLuxoBrand(chat.title)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteChat(chat.id)}
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer shrink-0"
+                              aria-label={`Sohbeti Sil: ${chat.title}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
+                    ))}
+                    {chats.length === 0 && (
+                      <p className="text-xs text-stone-400 px-2.5 py-2 text-center">
+                        Henüz sohbet geçmişi yok.
+                      </p>
+                    )}
+                    {searchResults.length > 12 && !showAllChats && (
                       <button
                         type="button"
-                        onClick={() => onToggleRoutine(routine.id)}
-                        className="cursor-pointer shrink-0"
-                        aria-label={`${routine.title} durumunu değiştir`}
+                        onClick={() => setShowAllChats(true)}
+                        className="w-full text-left px-2.5 py-1 text-xs text-stone-500 hover:text-stone-900 dark:hover:text-white font-medium cursor-pointer"
                       >
-                        {routine.active ? (
-                          <ToggleRight className="w-5 h-5 text-blue-500" />
-                        ) : (
-                          <ToggleLeft className="w-5 h-5 text-neutral-400" />
-                        )}
+                        Tümünü gör ({searchResults.length})
                       </button>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] text-neutral-400 truncate">
-                        {routine.lastRun || 'Hazır'}
-                      </span>
+                    )}
+                    {hasMoreChats && onLoadMoreChats && (
                       <button
                         type="button"
-                        onClick={() => {
-                          onRunRoutineNow(routine);
-                          onClose();
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-[10px] font-semibold cursor-pointer shrink-0"
+                        data-testid="sidebar-load-more-chats-btn"
+                        disabled={isLoadingMoreChats}
+                        onClick={onLoadMoreChats}
+                        className="w-full text-left px-2.5 py-1.5 text-xs text-stone-500 hover:text-stone-900 dark:text-[#9e9b94] dark:hover:text-white font-medium cursor-pointer disabled:opacity-50"
                       >
-                        <Play className="w-2.5 h-2.5" />
-                        <span>Çalıştır</span>
+                        {isLoadingMoreChats
+                          ? 'Daha fazla yükleniyor...'
+                          : 'Daha fazla sohbet yükle'}
                       </button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={() => setShowScheduledModal(true)}
-                className="w-full py-2 px-2.5 rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:border-neutral-500 transition flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Rutin Yönet &amp; Ekle</span>
-              </button>
-            </div>
-          ) : !isSearching ? (
-            <div className="space-y-3" data-testid="sidebar-chat-list">
-              {groupedChats.map((bucket) => (
-                <div key={bucket.label} className="space-y-0.5">
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-                    {bucket.label}
-                  </div>
-                  {bucket.items.map(({ chat }) => (
-                    <div
-                      key={chat.id}
-                      className={`group px-1.5 py-0.5 rounded-xl text-xs transition flex items-center justify-between gap-1 ${
-                        activeChatId === chat.id
-                          ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold border border-violet-500/25'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] font-normal border border-transparent'
-                      }`}
-                    >
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {visibleResults.map(({ chat, matchCount, snippet }) => (
                       <button
+                        key={chat.id}
                         type="button"
                         data-testid={`sidebar-chat-item-${chat.id}`}
                         onClick={() => {
                           onSelectChat(chat.id);
                           onClose();
                         }}
-                        className="flex-1 min-w-0 text-left px-1.5 py-1.5 truncate cursor-pointer"
+                        className="w-full text-left px-2.5 py-2 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/70 dark:hover:bg-[#2c2b28] transition cursor-pointer"
                       >
-                        {sanitizeLuxoBrand(chat.title)}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium">
+                            {sanitizeLuxoBrand(chat.title)}
+                          </span>
+                          <span className="text-[10px] font-mono text-stone-400 tabular-nums shrink-0">
+                            {matchCount}×
+                          </span>
+                        </div>
+                        {snippet && (
+                          <div className="mt-0.5 text-[11px] text-stone-500 dark:text-[#9e9b94] line-clamp-2">
+                            {snippet.before}
+                            <mark className="bg-emerald-500/25 text-[#1b1a18] dark:text-white px-0.5 rounded-xs">
+                              {snippet.match}
+                            </mark>
+                            {snippet.after}
+                          </div>
+                        )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteChat(chat.id)}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-rose-500 transition cursor-pointer shrink-0"
-                        aria-label={`Sohbeti Sil: ${chat.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ))}
+                    ))}
+                    {searchResults.length === 0 && (
+                      <p className="text-xs text-stone-400 px-2 py-3 text-center">
+                        Eşleşen sohbet bulunamadı.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
 
-              {chats.length === 0 && (
-                <p className="text-xs text-slate-400 px-2.5 py-3 text-center">
-                  Henüz sohbet geçmişi yok.
-                </p>
-              )}
+              {seeMoreOpen && (
+                <div className="pt-2 border-t border-stone-200 dark:border-[#34322e] space-y-0.5">
+                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-[#78756e]">
+                    Çalışma Alanı
+                  </div>
 
-              {searchResults.length > 12 && !showAllChats && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllChats(true)}
-                  className="w-full text-left px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white font-medium transition cursor-pointer"
-                >
-                  Tümünü gör ({searchResults.length})
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-1" data-testid="sidebar-chat-list">
-              {visibleResults.map((result) => {
-                const { chat, matchedIn, matchCount, snippet } = result;
-                return (
+                  {onOpenHome && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-home-btn"
+                      onClick={() => {
+                        onOpenHome();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Home className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ana Panel</span>
+                    </button>
+                  )}
+
+                  {onOpenModels && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-models-btn"
+                      onClick={() => {
+                        onOpenModels();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Compass className="w-3.5 h-3.5 shrink-0" />
+                      <span>Model Merkezi</span>
+                    </button>
+                  )}
+
+                  {onOpenAssistants && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-assistants-btn"
+                      onClick={() => {
+                        onOpenAssistants();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Bot className="w-3.5 h-3.5 shrink-0" />
+                      <span>AI Asistanlar</span>
+                    </button>
+                  )}
+
+                  {onOpenKnowledge && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-knowledge-btn"
+                      onClick={() => {
+                        onOpenKnowledge();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Database className="w-3.5 h-3.5 shrink-0" />
+                      <span>Bilgi Tabanı &amp; RAG</span>
+                    </button>
+                  )}
+
+                  {onOpenPrompts && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-prompts-btn"
+                      onClick={() => {
+                        onOpenPrompts();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>İstem Kitaplığı</span>
+                    </button>
+                  )}
+
+                  {onOpenWorkflows && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-workflows-btn"
+                      onClick={() => {
+                        onOpenWorkflows();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Workflow className="w-3.5 h-3.5 shrink-0" />
+                      <span>İş Akışları</span>
+                    </button>
+                  )}
+
                   <button
-                    key={chat.id}
                     type="button"
-                    data-testid={`sidebar-chat-item-${chat.id}`}
                     onClick={() => {
-                      onSelectChat(chat.id);
+                      onOpenImages();
                       onClose();
                     }}
-                    className={`w-full text-left group px-2.5 py-2 rounded-xl text-xs transition cursor-pointer ${
-                      activeChatId === chat.id
-                        ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold border border-violet-500/25'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] border border-transparent'
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>Görsel &amp; Video Stüdyosu</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenProjects();
+                      onClose();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <Folder className="w-3.5 h-3.5 shrink-0" />
+                    <span>Projeler</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenStudio();
+                      onClose();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <Laptop className="w-3.5 h-3.5 shrink-0" />
+                    <span>Kod Stüdyosu</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenLibrary();
+                      onClose();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span>Kitaplık</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenEvolution();
+                      onClose();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <Brain className="w-3.5 h-3.5 shrink-0" />
+                    <span>AI Gelişim &amp; Benchmark</span>
+                  </button>
+
+                  {onOpenDashboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenDashboard();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                      <span>Kontrol Paneli</span>
+                    </button>
+                  )}
+
+                  {onOpenGmail && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenGmail();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>Gmail Çalışma Alanı</span>
+                    </button>
+                  )}
+
+                  {onOpenSocial && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenSocial();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>Etkinlik &amp; Sosyal Ağ</span>
+                    </button>
+                  )}
+
+                  {onOpenContentStudio && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenContentStudio();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <SquarePen className="w-3.5 h-3.5 shrink-0" />
+                      <span>İçerik &amp; SEO Stüdyosu</span>
+                    </button>
+                  )}
+
+                  {onOpenHub && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenHub();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Globe className="w-3.5 h-3.5 shrink-0" />
+                      <span>Topluluk &amp; Performans</span>
+                    </button>
+                  )}
+
+                  {onOpenVoiceCommands && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenVoiceCommands();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Mic className="w-3.5 h-3.5 shrink-0" />
+                      <span>Sesli Komut Modu</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowScheduledModal(true)}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                  >
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Zamanlanmış Görevler</span>
+                  </button>
+
+                  {onOpenKeyboardShortcuts && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenKeyboardShortcuts();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Keyboard className="w-3.5 h-3.5 shrink-0" />
+                      <span>Kısayollar</span>
+                    </button>
+                  )}
+
+                  {onOpenAdmin && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-admin-btn"
+                      onClick={() => {
+                        onOpenAdmin();
+                        onClose();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Yönetim Merkezi</span>
+                      </span>
+                      {!isAdminUser && <Lock className="w-3 h-3 text-stone-400 shrink-0" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="sidebar-nav-settings-btn"
+                    onClick={() => {
+                      onOpenSettings();
+                      onClose();
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs transition cursor-pointer text-left ${
+                      currentView === 'settings'
+                        ? 'bg-stone-200 dark:bg-[#2e2d29] text-[#1b1a18] dark:text-white font-medium'
+                        : 'text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate pr-1 font-medium">
-                        {sanitizeLuxoBrand(chat.title)}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-500 shrink-0 tabular-nums">
-                        {matchCount}×
-                      </span>
-                    </div>
-                    {snippet && (
-                      <div
-                        data-testid={`sidebar-chat-snippet-${chat.id}`}
-                        className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2"
-                      >
-                        <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
-                          {snippet.role === 'user'
-                            ? 'Siz:'
-                            : matchedIn === 'message'
-                            ? 'Yanıt:'
-                            : 'İçerik:'}
-                        </span>
-                        <span>{snippet.before}</span>
-                        <mark className="bg-amber-200/80 dark:bg-amber-500/30 text-slate-900 dark:text-amber-200 px-0.5 rounded-xs font-semibold">
-                          {snippet.match}
-                        </mark>
-                        <span>{snippet.after}</span>
-                      </div>
-                    )}
+                    <Settings className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ayarlar (Luxo AI)</span>
                   </button>
-                );
-              })}
-              {chats.length > 0 && searchResults.length === 0 && (
-                <p
-                  data-testid="sidebar-chat-search-empty"
-                  className="text-xs text-slate-500 dark:text-slate-400 px-2.5 py-4 text-center"
-                >
-                  Eşleşen sohbet bulunamadı.
-                </p>
+                </div>
               )}
+            </>
+          )}
+        </div>
+
+        {/* Bottom Pinned User Menu & Legal Footer matching Screenshots 195335 & 195342 */}
+        <div
+          ref={userMenuRef}
+          className="px-3.5 pb-4 pt-2 shrink-0 bg-[#f5f4ef] dark:bg-[#232220] relative"
+        >
+          {userMenuOpen && (
+            <div
+              data-testid="sidebar-user-popover"
+              className="mb-2 rounded-2xl bg-white dark:bg-[#262522] border border-stone-200 dark:border-[#3c3a35] divide-y divide-stone-200 dark:divide-[#34322e] overflow-hidden shadow-xl"
+            >
+              <button
+                type="button"
+                data-testid="sidebar-popover-account-btn"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  onClose();
+                  if (user.isGuest) {
+                    onOpenAuthModal();
+                  } else if (onOpenAccountModal) {
+                    onOpenAccountModal();
+                  } else {
+                    onOpenSettings('profile');
+                  }
+                }}
+                className="w-full px-4 py-3 flex items-center gap-3 text-[15px] text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-100 dark:hover:bg-[#2f2e2a] transition cursor-pointer text-left"
+              >
+                <UserIcon className="w-4.5 h-4.5 text-stone-500 dark:text-[#a3a098] shrink-0" />
+                <span>Account</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="sidebar-popover-settings-btn"
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  onClose();
+                  onOpenSettings();
+                }}
+                className="w-full px-4 py-3 flex items-center gap-3 text-[15px] text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-100 dark:hover:bg-[#2f2e2a] transition cursor-pointer text-left"
+              >
+                <Settings className="w-4.5 h-4.5 text-stone-500 dark:text-[#a3a098] shrink-0" />
+                <span>Ayarlar (Luxo AI)</span>
+              </button>
             </div>
           )}
 
-          {/* Luxo V2 Primary Platform Navigation */}
-          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-0.5">
-            <div className="px-2 pb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              <span>Platform</span>
-              {zeroCostEnabled && (
-                <span className="text-emerald-600 dark:text-emerald-400">Zero-Cost</span>
-              )}
-            </div>
-
-            {onOpenHome && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-home-btn"
-                onClick={() => {
-                  onOpenHome();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'home'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Home className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Ana Panel</span>
-              </button>
-            )}
-
-            {onOpenModels && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-models-btn"
-                onClick={() => {
-                  onOpenModels();
-                  onClose();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'models'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Compass className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Model Merkezi</span>
-                </span>
-                {typeof connectedProviderCount === 'number' && (
-                  <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
-                    {connectedProviderCount}
-                  </span>
-                )}
-              </button>
-            )}
-
-            {onOpenArena && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-arena-btn"
-                onClick={() => {
-                  onOpenArena();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'arena'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Columns2 className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Model Arena</span>
-              </button>
-            )}
-
-            {onOpenAssistants && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-assistants-btn"
-                onClick={() => {
-                  onOpenAssistants();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'assistants'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Bot className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">AI Asistanlar</span>
-              </button>
-            )}
-
-            {onOpenKnowledge && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-knowledge-btn"
-                onClick={() => {
-                  onOpenKnowledge();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'knowledge'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Database className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Bilgi Tabanı &amp; RAG</span>
-              </button>
-            )}
-
-            {onOpenPrompts && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-prompts-btn"
-                onClick={() => {
-                  onOpenPrompts();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'prompts'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">İstem Kitaplığı</span>
-              </button>
-            )}
-
-            {onOpenWorkflows && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-workflows-btn"
-                onClick={() => {
-                  onOpenWorkflows();
-                  onClose();
-                }}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'workflows'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <Workflow className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">İş Akışları</span>
-              </button>
-            )}
-
-            {onOpenAdmin && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-admin-btn"
-                onClick={() => {
-                  onOpenAdmin();
-                  onClose();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer text-left ${
-                  currentView === 'admin'
-                    ? 'bg-violet-600/12 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 font-semibold'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <ShieldCheck className="w-3.5 h-3.5 text-violet-500 shrink-0" />
-                  <span className="truncate">Yönetim Merkezi</span>
-                </span>
-                {!isAdminUser && <Lock className="w-3 h-3 text-slate-400 shrink-0" />}
-              </button>
-            )}
-          </div>
-
-          {/* Clean Langdock Workspace Navigation */}
-          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-0.5">
-            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Stüdyolar &amp; Araçlar
-            </div>
-
-            {onOpenDashboard && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-dashboard-btn"
-                onClick={() => {
-                  onOpenDashboard();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-              >
-                <LayoutDashboard className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <span className="truncate">Kontrol Paneli</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenImages();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">Görsel &amp; Video Stüdyosu</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenProjects();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-            >
-              <Folder className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">Projeler</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenStudio();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-            >
-              <Laptop className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">Kod Stüdyosu</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenEvolution();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-            >
-              <Brain className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">AI Gelişim &amp; Benchmark</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="sidebar-nav-settings-btn"
-              onClick={() => {
-                onOpenSettings();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-[#181c2b] transition cursor-pointer text-left"
-            >
-              <Settings className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">Ayarlar</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenLibrary();
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-              <span className="truncate">Kitaplık</span>
-            </button>
-
-            {onOpenVoiceCommands && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-voice-cmd-btn"
-                onClick={() => {
-                  onOpenVoiceCommands();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <Mic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">Sesli Komut Modu</span>
-              </button>
-            )}
-
-            {onOpenGmail && (
-              <button
-                type="button"
-                data-testid="sidebar-nav-gmail-btn"
-                onClick={() => {
-                  onOpenGmail();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <Mail className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">Gmail Çalışma Alanı</span>
-              </button>
-            )}
-
-            {onOpenSocial && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenSocial();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <Calendar className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">Etkinlik &amp; Sosyal Ağ</span>
-              </button>
-            )}
-
-            {onOpenContentStudio && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenContentStudio();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <SquarePen className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">İçerik &amp; SEO Stüdyosu</span>
-              </button>
-            )}
-
-            {onOpenHub && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenHub();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <Globe className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">Topluluk &amp; Performans</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowScheduledModal(true)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-            >
-              <Clock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-              <span className="truncate">Zamanlanmış Görevler</span>
-            </button>
-
-            {onOpenNotifications && (
-              <button
-                type="button"
-                data-testid="sidebar-notifications-btn"
-                onClick={() => {
-                  onOpenNotifications();
-                  onClose();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Bell className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                  <span className="truncate">Bildirimler</span>
-                </span>
-                {unreadNotificationCount > 0 && (
-                  <span className="text-[11px] font-semibold text-rose-500 tabular-nums shrink-0">
-                    {unreadNotificationCount}
-                  </span>
-                )}
-              </button>
-            )}
-
-            {onOpenKeyboardShortcuts && (
-              <button
-                type="button"
-                data-testid="sidebar-shortcuts-btn"
-                onClick={() => {
-                  onOpenKeyboardShortcuts();
-                  onClose();
-                }}
-                className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-              >
-                <Keyboard className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                <span className="truncate">Kısayollar</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="sidebar-nav-feedback-btn"
-              onClick={() => {
-                if (onOpenFeedback) {
-                  onOpenFeedback();
-                } else {
-                  onOpenSettings('feedback');
-                }
-                onClose();
-              }}
-              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-            >
-              <MessageSquarePlus className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-              <span className="truncate">Geri Bildirim</span>
-            </button>
-          </div>
-
-          {/* Hızlı Model Değiştir */}
-          <div className="pt-2 border-t border-neutral-200/80 dark:border-neutral-800/80 space-y-1">
-            <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
-              Hızlı Model Değiştir
-            </div>
-            <div className="grid grid-cols-1 gap-0.5">
-              {PUBLIC_CHAT_MODEL_IDS.slice(0, 6).map((mId) => {
-                const m = LUXO_MODELS[mId];
-                if (!m) return null;
-                const avail = isModelExecutableWithProviders(
-                  mId,
-                  providerStatus,
-                  user,
-                  m.allowGuest !== false
-                );
-                return (
-                  <button
-                    key={mId}
-                    type="button"
-                    data-testid={`sidebar-quick-model-${mId}`}
-                    onClick={() => {
-                      if (avail.unlocked) {
-                        onSelectModel(mId);
-                        onClose();
-                      } else if (avail.reason === 'guest_restricted') {
-                        onClose();
-                        onOpenAuthModal();
-                      } else {
-                        onOpenSettings('ai_tuning');
-                        onClose();
-                      }
-                    }}
-                    title={avail.unlocked ? m.name : `${m.name} (${avail.reasonLabelTr})`}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs transition cursor-pointer text-left ${
-                      avail.unlocked
-                        ? 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 font-medium'
-                        : 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-200/40 dark:hover:bg-neutral-800/40'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <ModelBrandAvatar
-                        name={m.name}
-                        logoUrl={m.logoUrl}
-                        provider={m.provider}
-                        modelId={m.id}
-                        accentColor={m.accentColor}
-                        sizeClass="w-4 h-4 rounded-sm"
-                      />
-                      <span className="truncate">{m.name}</span>
-                    </span>
-                    {!avail.unlocked && (
-                      <Lock className="w-3 h-3 text-amber-500 shrink-0" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* Minimal Footer */}
-        <div className="p-2.5 pb-6 sm:pb-2.5 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0 bg-[#f8fafc] dark:bg-[#111420]">
           <button
             type="button"
-            data-testid="sidebar-footer-settings-btn"
-            onClick={() => {
-              onOpenSettings();
-              onClose();
-            }}
-            className="flex items-center gap-2 min-w-0 flex-1 p-1.5 rounded-xl hover:bg-neutral-200/60 dark:hover:bg-neutral-800/70 transition cursor-pointer text-left"
-            title="Ayarlar ve Profil"
+            data-testid="sidebar-user-trigger-btn"
+            aria-expanded={userMenuOpen}
+            onClick={() => setUserMenuOpen((prev) => !prev)}
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border border-stone-300 dark:border-[#403e39] bg-white dark:bg-[#232220] hover:bg-stone-100 dark:hover:bg-[#2a2926] transition cursor-pointer text-left"
           >
-            <span className="w-7 h-7 rounded-lg bg-neutral-200 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-100 text-[11px] font-bold flex items-center justify-center shrink-0 overflow-hidden">
-              {user.avatarUrl ? (
-                <img
-                  src={user.avatarUrl}
-                  alt={user.name}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                user.avatarText || 'LX'
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="text-xs font-semibold text-neutral-900 dark:text-white truncate block">
-                {user.name}
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <span className="w-6 h-6 rounded-full bg-[#0284c7] text-white text-xs font-semibold flex items-center justify-center shrink-0 overflow-hidden">
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  userInitial
+                )}
               </span>
-              <span className="text-[10px] text-neutral-500 dark:text-neutral-400 block truncate">
-                {user.isGuest ? 'Misafir Oturumu' : user.workspaceType || 'Kişisel'}
+              <span className="text-[14px] text-[#1b1a18] dark:text-[#e6e4dc] truncate font-normal">
+                {userDisplayLabel}
               </span>
-            </span>
+            </div>
+            <ChevronsUpDown className="w-4 h-4 text-stone-500 dark:text-[#9e9b94] shrink-0" />
           </button>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {onToggleTheme && (
-              <button
-                type="button"
-                data-testid="sidebar-theme-toggle-btn"
-                onClick={onToggleTheme}
-                className="w-8 h-8 rounded-lg hover:bg-neutral-200/70 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300 flex items-center justify-center transition cursor-pointer"
-                aria-label={isDarkTheme ? 'Açık temaya geç' : 'Koyu temaya geç'}
-                title={isDarkTheme ? 'Açık temaya geç' : 'Koyu temaya geç'}
-              >
-                {isDarkTheme ? (
-                  <Sun className="w-3.5 h-3.5 text-amber-500" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-
-            {user.isGuest ? (
-              <button
-                type="button"
-                data-testid="sidebar-footer-auth-btn"
-                onClick={() => {
-                  onClose();
-                  onOpenAuthModal();
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-              >
-                Giriş
-              </button>
-            ) : (
-              onSignOut && (
-                <button
-                  type="button"
-                  data-testid="sidebar-footer-signout-btn"
-                  onClick={() => {
-                    onClose();
-                    onSignOut();
-                  }}
-                  aria-label="Oturumdan çıkış yap"
-                  title="Çıkış Yap"
-                  className="w-8 h-8 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 text-neutral-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center transition cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              )
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1.5 pt-3 text-[11px] text-stone-500 dark:text-[#9e9b94]">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (onOpenSettingsSheet) onOpenSettingsSheet();
+                else onOpenSettings();
+              }}
+              className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
+            >
+              Terms of Use
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (onOpenSettingsSheet) onOpenSettingsSheet();
+                else onOpenSettings();
+              }}
+              className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
+            >
+              Privacy Policy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (onOpenFeedback) onOpenFeedback();
+                else onOpenSettings();
+              }}
+              className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
+            >
+              Cookies
+            </button>
           </div>
         </div>
       </aside>
@@ -1133,20 +987,20 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
           onClick={(e) => {
             if (e.target === e.currentTarget) setShowScheduledModal(false);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
         >
-          <div className="w-full max-w-lg bg-white dark:bg-[#202123] rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-700 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 mb-3 border-b border-neutral-100 dark:border-neutral-800">
+          <div className="w-full max-w-lg bg-white dark:bg-[#232220] rounded-3xl p-6 shadow-2xl border border-stone-200 dark:border-[#383631] max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 mb-3 border-b border-stone-100 dark:border-[#34322e]">
               <div className="flex items-center gap-2">
-                <Clock className="w-5 h-5 text-blue-500" />
-                <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+                <Clock className="w-5 h-5 text-emerald-500" />
+                <h3 className="text-base font-bold text-stone-900 dark:text-[#f3f2ee]">
                   Zamanlanmış Otomasyonlar &amp; Görevler
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowScheduledModal(false)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-stone-400 hover:text-black dark:hover:text-white cursor-pointer"
                 aria-label="Kapat"
               >
                 <X className="w-4 h-4" />
@@ -1156,25 +1010,26 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             <div className="space-y-2.5 mb-4">
               {routines.map((routine) => {
                 const rModel =
-                  LUXO_MODELS[routine.modelId] || LUXO_MODELS['luxo-flash'];
+                  LUXO_MODELS[routine.modelId] ||
+                  LUXO_MODELS[DEFAULT_WORKING_MODEL_ID];
                 return (
                   <div
                     key={routine.id}
-                    className="p-3.5 bg-neutral-50 dark:bg-[#2d2f34] rounded-2xl border border-neutral-200/70 dark:border-neutral-700/70 flex items-center justify-between gap-3"
+                    className="p-3.5 bg-stone-50 dark:bg-[#2b2a27] rounded-2xl border border-stone-200/70 dark:border-[#3c3a35] flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <ModelBrandAvatar
-                        name={rModel.name}
-                        logoUrl={rModel.logoUrl}
-                        accentColor={rModel.accentColor}
+                        name={rModel?.name || routine.modelId}
+                        logoUrl={rModel?.logoUrl}
+                        accentColor={rModel?.accentColor}
                         sizeClass="w-8 h-8 rounded-xl"
                       />
                       <div className="min-w-0 flex-1">
-                        <h4 className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                        <h4 className="text-xs font-bold text-stone-900 dark:text-[#f3f2ee] truncate">
                           {routine.title}
                         </h4>
-                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
-                          {routine.time} · {rModel.name}
+                        <p className="text-[11px] text-stone-500 dark:text-[#9e9b94] mt-0.5 truncate">
+                          {routine.time} · {rModel?.name || routine.modelId}
                         </p>
                       </div>
                     </div>
@@ -1186,7 +1041,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                           onClose();
                           onRunRoutineNow(routine);
                         }}
-                        className="px-2.5 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer whitespace-nowrap"
                       >
                         <Play className="w-3 h-3" />
                         <span>Çalıştır</span>
@@ -1194,13 +1049,13 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       <button
                         type="button"
                         onClick={() => onToggleRoutine(routine.id)}
-                        className="p-1 cursor-pointer text-blue-500 hover:scale-105 transition"
+                        className="p-1 cursor-pointer text-emerald-500 hover:scale-105 transition"
                         aria-label={`${routine.title} durumunu değiştir`}
                       >
                         {routine.active ? (
-                          <ToggleRight className="w-6 h-6 text-blue-500" />
+                          <ToggleRight className="w-6 h-6 text-emerald-500" />
                         ) : (
-                          <ToggleLeft className="w-6 h-6 text-neutral-400" />
+                          <ToggleLeft className="w-6 h-6 text-stone-400" />
                         )}
                       </button>
                     </div>
@@ -1212,7 +1067,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             {showNewRoutineForm ? (
               <form
                 onSubmit={handleCreateRoutine}
-                className="p-4 rounded-2xl bg-neutral-100 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 space-y-3 mb-4"
+                className="p-4 rounded-2xl bg-stone-100 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3c3a35] space-y-3 mb-4"
               >
                 <input
                   type="text"
@@ -1220,7 +1075,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   onChange={(e) => setNewRoutineTitle(e.target.value)}
                   placeholder="Görev adı (Örn: Günlük Yazılım Özeti)"
                   required
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#18181b] text-xs text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700 outline-none"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#1b1a18] text-xs text-stone-900 dark:text-[#f3f2ee] border border-stone-200 dark:border-[#383631] outline-none"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -1228,41 +1083,39 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     value={newRoutineTime}
                     onChange={(e) => setNewRoutineTime(e.target.value)}
                     placeholder="Zaman (Her gün 09:00)"
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-[#18181b] text-xs text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700 outline-none"
+                    className="px-3 py-2 rounded-xl bg-white dark:bg-[#1b1a18] text-xs text-stone-900 dark:text-[#f3f2ee] border border-stone-200 dark:border-[#383631] outline-none"
                   />
                   <select
                     value={newRoutineModel}
                     onChange={(e) =>
                       setNewRoutineModel(e.target.value as LuxoModelId)
                     }
-                    className="px-3 py-2 rounded-xl bg-white dark:bg-[#18181b] text-xs text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700 outline-none"
+                    className="px-3 py-2 rounded-xl bg-white dark:bg-[#1b1a18] text-xs text-stone-900 dark:text-[#f3f2ee] border border-stone-200 dark:border-[#383631] outline-none"
                   >
-                    {Object.values(LUXO_MODELS).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
+                    <option value={DEFAULT_WORKING_MODEL_ID}>
+                      {LUXO_MODELS[DEFAULT_WORKING_MODEL_ID]?.name || DEFAULT_WORKING_MODEL_ID}
+                    </option>
                   </select>
                 </div>
                 <textarea
                   value={newRoutinePrompt}
                   onChange={(e) => setNewRoutinePrompt(e.target.value)}
-                  placeholder="Çalıştırılacak Luxo AI komutu..."
+                  placeholder="Çalıştırılacak Theo komutu..."
                   rows={2}
                   required
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#18181b] text-xs text-neutral-900 dark:text-white border border-neutral-200 dark:border-neutral-700 outline-none resize-none"
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#1b1a18] text-xs text-stone-900 dark:text-[#f3f2ee] border border-stone-200 dark:border-[#383631] outline-none resize-none"
                 />
                 <div className="flex gap-2">
                   <button
                     type="submit"
-                    className="flex-1 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
+                    className="flex-1 py-2 bg-[#1b1a18] dark:bg-white text-white dark:text-[#1b1a18] rounded-xl text-xs font-semibold cursor-pointer"
                   >
                     Görevi Kaydet
                   </button>
                   <button
                     type="button"
                     onClick={() => setShowNewRoutineForm(false)}
-                    className="px-3 py-2 bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-xl text-xs font-medium cursor-pointer"
+                    className="px-3 py-2 bg-stone-200 dark:bg-[#383631] text-stone-700 dark:text-[#e4e2db] rounded-xl text-xs font-medium cursor-pointer"
                   >
                     Vazgeç
                   </button>
@@ -1272,7 +1125,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowNewRoutineForm(true)}
-                className="w-full py-2.5 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-2xl text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:text-blue-500 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2.5 border border-dashed border-stone-300 dark:border-[#494640] rounded-2xl text-xs font-medium text-stone-600 dark:text-[#c8c5bd] hover:border-emerald-500 transition flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Yeni Otomatik Görev Oluştur</span>

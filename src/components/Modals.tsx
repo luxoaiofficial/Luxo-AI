@@ -16,11 +16,13 @@ import {
   Lightbulb,
   Loader2,
   Lock,
+  LogOut,
   Mail,
   MessageSquare,
   Mic,
   MicOff,
   Minus,
+  MoreHorizontal,
   Paperclip,
   Radio,
   Send,
@@ -35,7 +37,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { LuxoModelId } from '../types/luxo';
+import { LuxoModelId, LuxoUser } from '../types/luxo';
 import {
   getVoiceOption,
   LUXO_MODELS,
@@ -49,7 +51,7 @@ import {
   normalizeFrequencyLevels,
   synthesizeSpeakingWaveLevels,
 } from '../utils/audioWaveEngine';
-import { LuxoLogo } from './LuxoLogo';
+import { LuxoLogo, TheoLogo } from './LuxoLogo';
 import { SocialShareButton } from './SocialShareBar';
 
 interface UpgradeModalProps {
@@ -126,7 +128,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
     >
       <div className="w-full max-w-md bg-white dark:bg-[#18181b] rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 relative max-h-[92vh] overflow-y-auto">
         <button
@@ -348,9 +350,15 @@ interface AuthModalProps {
   onGoogleSignIn: () => Promise<void>;
   onOpenUpgradeModal: () => void;
   isLimitReachedNotice?: boolean;
-  onEmailRegister?: (email: string, pass: string, name: string) => Promise<{ verificationSent: boolean }>;
+  onEmailRegister?: (
+    email: string,
+    pass: string,
+    name: string
+  ) => Promise<{ verificationSent: boolean }>;
   onEmailSignIn?: (email: string, pass: string) => Promise<void>;
   onPasswordReset?: (email: string) => Promise<void>;
+  newsletterOptIn?: boolean;
+  onToggleNewsletter?: (checked: boolean) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -362,29 +370,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onEmailRegister,
   onEmailSignIn,
   onPasswordReset,
+  newsletterOptIn = false,
+  onToggleNewsletter,
 }) => {
   const [authMode, setAuthMode] = useState<
-    'google' | 'email-login' | 'email-register' | 'forgot-password'
-  >('google');
+    'initial' | 'email-login' | 'email-register' | 'forgot-password'
+  >('initial');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [keepPosted, setKeepPosted] = useState(newsletterOptIn);
+  const [showLegalInfo, setShowLegalInfo] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    setKeepPosted(newsletterOptIn);
+  }, [newsletterOptIn]);
+
   if (!isOpen) return null;
 
-  const passwordStrength =
-    password.length >= 10 && /[A-Z]/.test(password) && /\d/.test(password)
-      ? { label: 'Güçlü', color: 'bg-emerald-500', width: 'w-full' }
-      : password.length >= 8
-      ? { label: 'Orta', color: 'bg-amber-500', width: 'w-2/3' }
-      : password.length > 0
-      ? { label: 'Zayıf', color: 'bg-rose-500', width: 'w-1/3' }
-      : null;
+  function setErrorMessageSafe(msg: string) {
+    setErrorMsg(sanitizeLuxoBrand(msg));
+  }
 
   const handleGoogleClick = async () => {
     setErrorMsg(null);
@@ -407,6 +418,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleContinueWithEmail = () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+      setErrorMsg('Lütfen geçerli bir e-posta adresi girin.');
+      return;
+    }
+    setAuthMode('email-login');
+  };
+
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -415,6 +437,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
       setErrorMsg('Lütfen geçerli bir e-posta adresi girin.');
+      return;
+    }
+
+    if (authMode === 'initial') {
+      setAuthMode('email-login');
       return;
     }
 
@@ -462,16 +489,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         const res = await onEmailRegister(
           cleanEmail,
           password,
-          displayName.trim() || 'Luxo Kullanıcısı'
+          displayName.trim() || 'Theo Kullanıcısı'
         );
         if (res.verificationSent) {
           setSuccessMsg(
-            'Hesabınız başarıyla oluşturuldu! Doğrulama e-postası adresinize iletildi.'
+            'Hesabınız oluşturuldu! Doğrulama bağlantısı e-posta adresinize gönderildi.'
           );
         } else {
           setSuccessMsg('Hesabınız oluşturuldu ve oturum açıldı.');
         }
-        setTimeout(() => onClose(), 1500);
+        setTimeout(() => onClose(), 1300);
       } else if (authMode === 'email-login') {
         if (!onEmailSignIn) {
           setErrorMsg('E-posta girişi şu anda kullanılamıyor.');
@@ -479,7 +506,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         }
         await onEmailSignIn(cleanEmail, password);
         setSuccessMsg('Başarıyla giriş yapıldı!');
-        setTimeout(() => onClose(), 800);
+        setTimeout(() => onClose(), 700);
       }
     } catch (err: unknown) {
       const raw = err instanceof Error ? err.message : '';
@@ -487,12 +514,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMsg('Bu e-posta adresi zaten kullanımda. Lütfen giriş yapın.');
       } else if (raw.includes('operation-not-allowed')) {
         setErrorMsg(
-          'E-posta/Şifre sağlayıcısı Firebase Console Authentication ayarlarından etkinleştirilmediğinde bu uyarı görünür; dilerseniz Google sekmesinden tek tıkla oturum açabilirsiniz.'
+          'E-posta/şifre sağlayıcısı henüz aktif değil; Google ile tek tıkla devam edebilirsiniz.'
         );
       } else if (raw.includes('wrong-password') || raw.includes('invalid-credential')) {
         setErrorMsg('E-posta veya şifre hatalı. Lütfen tekrar deneyin.');
       } else if (raw.includes('user-not-found')) {
-        setErrorMsg('Bu e-posta ile kayıtlı kullanıcı bulunamadı.');
+        setErrorMsg('Bu e-posta ile kayıtlı hesap bulunamadı. Kayıt olabilirsiniz.');
       } else {
         setErrorMsg('Kimlik doğrulama hatası: ' + raw);
       }
@@ -501,121 +528,343 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  function setErrorMessageSafe(msg: string) {
-    setErrorMsg(sanitizeLuxoBrand(msg));
-  }
-
   return (
     <div
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Giriş Yap veya Hesap Oluştur"
+      data-testid="auth-modal-dialog"
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65 backdrop-blur-[2px] select-none"
     >
-      <div className="w-full max-w-md bg-white dark:bg-[#202123] rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-700 relative">
+      <div className="w-full sm:max-w-[440px] bg-white dark:bg-[#232220] text-[#1b1a18] dark:text-[#f3f2ee] rounded-t-3xl sm:rounded-3xl px-6 pt-3 pb-7 shadow-2xl border border-stone-200 dark:border-[#383631] relative max-h-[92dvh] overflow-y-auto">
+        {/* Bottom-sheet Drag Handle */}
+        <div className="flex justify-center pb-4">
+          <div className="w-11 h-1 rounded-full bg-stone-300 dark:bg-[#4a4843]" />
+        </div>
+
         <button
           type="button"
           onClick={onClose}
           disabled={loading}
-          className="absolute top-5 right-5 p-1.5 rounded-full text-neutral-400 hover:text-black dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+          className="hidden sm:flex absolute top-4 right-4 w-8 h-8 rounded-lg items-center justify-center text-stone-400 hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-[#302e2a] transition cursor-pointer"
           aria-label="Kapat"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4.5 h-4.5" />
         </button>
 
-        <div className="text-center mb-5">
-          <div className="flex justify-center mb-2.5">
-            <LuxoLogo className="w-12 h-12 text-black dark:text-white" size={48} />
+        {/* Centered Theo Mark + Editorial Serif Title matching Screenshot 195130 */}
+        <div className="text-center mb-6">
+          <div className="flex justify-center mb-4">
+            <TheoLogo
+              className="w-10 h-10 text-[#1b1a18] dark:text-[#f3f2ee]"
+              size={40}
+            />
           </div>
-          <h3 className="text-xl font-bold text-neutral-900 dark:text-white mb-1">
+          <h3 className="font-serif text-[26px] font-normal tracking-tight text-[#1b1a18] dark:text-[#f3f2ee] leading-tight">
             {isLimitReachedNotice
               ? 'Misafir Limiti Doldu'
-              : 'Luxo AI Güvenli Oturum'}
+              : 'Giriş Yap veya Hesap Oluştur'}
           </h3>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed max-w-xs mx-auto">
-            {authMode === 'email-register'
-              ? 'Güvenli e-posta doğrulamalı hesap oluşturun. Hassas verileriniz Firebase bulutunda şifrelenir.'
-              : authMode === 'forgot-password'
-              ? 'Kayıtlı e-posta adresinizi girin, size şifre sıfırlama bağlantısı gönderelim.'
-              : 'Google veya güvenli e-posta hesabınızla bağlanın. E-posta adresiniz hiçbir ekranda teşhir edilmez.'}
-          </p>
-        </div>
-
-        {/* Tab Switcher */}
-        <div className="flex gap-1 p-1 bg-neutral-100 dark:bg-[#2d2f34] rounded-2xl mb-4 text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('google');
-              setErrorMsg(null);
-              setSuccessMsg(null);
-            }}
-            className={`flex-1 py-1.5 rounded-xl font-semibold transition cursor-pointer ${
-              authMode === 'google'
-                ? 'bg-white dark:bg-[#18181b] text-neutral-900 dark:text-white shadow-xs'
-                : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            Google
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('email-login');
-              setErrorMsg(null);
-              setSuccessMsg(null);
-            }}
-            className={`flex-1 py-1.5 rounded-xl font-semibold transition cursor-pointer ${
-              authMode === 'email-login'
-                ? 'bg-white dark:bg-[#18181b] text-neutral-900 dark:text-white shadow-xs'
-                : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            E-posta Giriş
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('email-register');
-              setErrorMsg(null);
-              setSuccessMsg(null);
-            }}
-            className={`flex-1 py-1.5 rounded-xl font-semibold transition cursor-pointer ${
-              authMode === 'email-register'
-                ? 'bg-white dark:bg-[#18181b] text-neutral-900 dark:text-white shadow-xs'
-                : 'text-neutral-500 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            Kayıt Ol
-          </button>
         </div>
 
         {errorMsg && (
-          <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-2xl flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300">
+          <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2 text-xs text-rose-600 dark:text-rose-300">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="flex-1 leading-relaxed">{errorMsg}</div>
           </div>
         )}
 
         {successMsg && (
-          <div className="mb-4 p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2 text-xs text-emerald-700 dark:text-emerald-300">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="flex-1 leading-relaxed">{successMsg}</div>
           </div>
         )}
 
-        {authMode === 'google' ? (
-          <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Primary Google Sign In Button matching Screenshot 195130 */}
+          <button
+            type="button"
+            data-testid="auth-google-btn"
+            onClick={handleGoogleClick}
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-3 py-3 px-4 bg-[#1b1a18] hover:bg-stone-800 text-white dark:bg-white dark:text-[#1b1a18] dark:hover:bg-stone-100 font-medium rounded-xl text-[14px] transition cursor-pointer disabled:opacity-50"
+          >
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <svg className="w-4.5 h-4.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                />
+              </svg>
+            )}
+            <span>
+              {loading ? 'Google Doğrulanıyor...' : 'Google ile devam edin'}
+            </span>
+          </button>
+
+          <div className="text-center text-[11px] font-medium tracking-wider uppercase text-stone-400 dark:text-[#9e9b94] py-0.5">
+            VEYA
+          </div>
+
+          {/* Email Form */}
+          <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="E-postanız"
+              aria-label="E-postanız"
+              data-testid="auth-email-input"
+              className="w-full px-3.5 py-3 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[14px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#8c8982] focus:outline-hidden focus:border-stone-400 dark:focus:border-[#5b5850]"
+            />
+
+            {authMode === 'initial' ? (
+              <button
+                type="button"
+                data-testid="auth-email-continue-btn"
+                onClick={handleContinueWithEmail}
+                disabled={loading}
+                className="w-full py-3 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-[#2d2c28] dark:hover:bg-[#35342f] border border-stone-200 dark:border-[#44423c] text-[#1b1a18] dark:text-[#f3f2ee] text-[14px] font-medium transition cursor-pointer"
+              >
+                E-posta ile devam et
+              </button>
+            ) : (
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-[#9e9b94]">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('email-login');
+                        setErrorMsg(null);
+                      }}
+                      className={`cursor-pointer font-medium ${
+                        authMode === 'email-login'
+                          ? 'text-[#1b1a18] dark:text-white underline underline-offset-4'
+                          : ''
+                      }`}
+                    >
+                      Giriş Yap
+                    </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('email-register');
+                        setErrorMsg(null);
+                      }}
+                      className={`cursor-pointer font-medium ${
+                        authMode === 'email-register'
+                          ? 'text-[#1b1a18] dark:text-white underline underline-offset-4'
+                          : ''
+                      }`}
+                    >
+                      Yeni Hesap
+                    </button>
+                  </div>
+                  {authMode === 'email-login' && (
+                    <button
+                      type="button"
+                      onClick={() => setAuthMode('forgot-password')}
+                      className="text-sky-500 hover:underline cursor-pointer"
+                    >
+                      Şifremi unuttum?
+                    </button>
+                  )}
+                </div>
+
+                {authMode === 'email-register' && (
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="Adınız / Kullanıcı adınız"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[13px] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                  />
+                )}
+
+                {authMode !== 'forgot-password' && (
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Şifreniz (en az 6 karakter)"
+                      data-testid="auth-password-input"
+                      className="w-full pl-3.5 pr-16 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[13px] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-2.5 text-[11px] font-medium text-stone-500 dark:text-[#9e9b94] hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                    >
+                      {showPassword ? 'Gizle' : 'Göster'}
+                    </button>
+                  </div>
+                )}
+
+                {authMode === 'email-register' && (
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Şifreyi tekrar girin"
+                    data-testid="auth-confirm-password-input"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[13px] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                  />
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-[#2d2c28] dark:hover:bg-[#35342f] border border-stone-200 dark:border-[#44423c] text-[#1b1a18] dark:text-[#f3f2ee] text-[14px] font-medium transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>
+                    {authMode === 'email-register'
+                      ? 'Hesap Oluştur'
+                      : authMode === 'forgot-password'
+                      ? 'Sıfırlama Bağlantısı Gönder'
+                      : 'E-posta ile Giriş Yap'}
+                  </span>
+                </button>
+              </div>
+            )}
+          </form>
+
+          {/* Opt-in Checkbox matching Screenshot 195130 */}
+          <label className="flex items-center gap-2.5 pt-1 text-[13px] text-stone-700 dark:text-[#d5d2c9] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={keepPosted}
+              onChange={(e) => {
+                setKeepPosted(e.target.checked);
+                onToggleNewsletter?.(e.target.checked);
+              }}
+              className="w-4 h-4 rounded border border-stone-300 dark:border-[#4c4943] bg-transparent accent-[#1b1a18] dark:accent-white cursor-pointer"
+            />
+            <span>Evet, gelişmelerden beni haberdar edin.</span>
+          </label>
+
+          {/* Legal Footer matching Screenshot 195130 */}
+          <p className="text-center text-[12px] text-stone-500 dark:text-[#9e9b94] leading-relaxed pt-1">
+            Bu hizmete kaydolmakla, Şartları kabul ettiğinizi{' '}
             <button
               type="button"
-              onClick={handleGoogleClick}
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-3 py-3.5 px-4 bg-black hover:bg-neutral-800 text-white dark:bg-white dark:text-black dark:hover:bg-neutral-200 font-semibold rounded-full text-sm transition cursor-pointer shadow-sm disabled:opacity-50"
+              onClick={() => setShowLegalInfo((v) => !v)}
+              className="text-[#38bdf8] underline underline-offset-2 cursor-pointer"
             >
-              {loading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+              ve Gizlilik Politikamızı
+            </button>{' '}
+            okuduğunuzu onaylamış olursunuz .
+          </p>
+
+          {showLegalInfo && (
+            <div className="p-3 rounded-xl bg-stone-100 dark:bg-[#2a2926] border border-stone-200 dark:border-[#383631] text-[11px] text-stone-600 dark:text-[#b8b4ac] space-y-2">
+              <p>
+                Theo AI yalnızca kimlik doğrulama ve bulut sohbet senkronizasyonu için verilerinizi işler; e-posta adresiniz diğer kullanıcılara gösterilmez.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenUpgradeModal();
+                }}
+                className="text-[11px] font-medium text-stone-800 dark:text-white underline cursor-pointer"
+              >
+                Geliştirici / VIP Şifre Girişi
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface AccountModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  user: LuxoUser;
+  onUpdateUser: (partial: Partial<LuxoUser>) => void;
+  onSignOut: () => void;
+  onOpenAuthModal: () => void;
+  onOpenSettingsSheet?: () => void;
+}
+
+export const AccountModal: React.FC<AccountModalProps> = ({
+  isOpen,
+  onClose,
+  user,
+  onUpdateUser,
+  onSignOut,
+  onOpenAuthModal,
+  onOpenSettingsSheet,
+}) => {
+  if (!isOpen) return null;
+
+  const userInitial = (user.name || 'T').trim().charAt(0).toUpperCase() || 'T';
+  const emailLabel = user.isGuest
+    ? 'Misafir Oturumu'
+    : user.email || user.name || 'Theo Kullanıcısı';
+
+  return (
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Account"
+      data-testid="account-modal-dialog"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-[2px] select-none"
+    >
+      <div className="w-full max-w-[400px] bg-white text-[#1b1a18] rounded-2xl p-6 shadow-2xl space-y-5 relative">
+        <div className="flex items-start gap-4">
+          <div className="w-16 h-16 rounded-full bg-[#0284c7] text-white flex items-center justify-center text-[26px] font-medium shrink-0">
+            {userInitial}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[16px] font-semibold text-[#1b1a18] truncate">
+                {user.isGuest ? 'Misafir Kullanıcı' : user.name}
+              </h3>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close account modal"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-100 transition cursor-pointer shrink-0"
+              >
+                <X className="w-4.5 h-4.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#f0eee9] text-[13px] text-[#3b3935] max-w-[215px]">
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     fill="#4285F4"
                     d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -633,174 +882,60 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                   />
                 </svg>
-              )}
-              <span>
-                {loading ? 'Google Doğrulanıyor...' : 'Google ile Tek Tıkla Giriş Yap'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenUpgradeModal();
-              }}
-              disabled={loading}
-              className="w-full py-3 px-4 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-900 dark:text-white font-medium rounded-full text-xs transition cursor-pointer flex items-center justify-center gap-2"
-            >
-              <Key className="w-3.5 h-3.5 text-amber-500" />
-              <span>Geliştirici veya VIP Şifresi Gir</span>
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
-            {authMode === 'email-register' && (
-              <div>
-                <label className="block text-xs font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                  Adınız / Takma Adınız
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Adınız veya kullanıcı adınız"
-                    className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 dark:bg-[#2d2f34] text-neutral-900 dark:text-white rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs focus:outline-hidden"
-                  />
-                </div>
+                <span className="truncate">{emailLabel}</span>
               </div>
-            )}
 
-            <div>
-              <label className="block text-xs font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                E-posta Adresi
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ornek@alanadi.com"
-                  className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 dark:bg-[#2d2f34] text-neutral-900 dark:text-white rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs focus:outline-hidden"
-                />
-              </div>
-            </div>
-
-            {authMode !== 'forgot-password' && (
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
-                    Şifre
-                  </label>
-                  {authMode === 'email-login' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('forgot-password');
-                        setErrorMsg(null);
-                        setSuccessMsg(null);
-                      }}
-                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Şifremi unuttum?
-                    </button>
-                  )}
-                </div>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="En az 6 karakter"
-                    data-testid="auth-password-input"
-                    className="w-full pl-9 pr-14 py-2.5 bg-neutral-50 dark:bg-[#2d2f34] text-neutral-900 dark:text-white rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs focus:outline-hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3 top-2.5 text-[11px] font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
-                  >
-                    {showPassword ? 'Gizle' : 'Göster'}
-                  </button>
-                </div>
-
-                {authMode === 'email-register' && passwordStrength && (
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <div className="flex-1 h-1.5 rounded-full bg-neutral-200 dark:bg-neutral-700 overflow-hidden">
-                      <div
-                        className={`h-full transition-all ${passwordStrength.color} ${passwordStrength.width}`}
-                      />
-                    </div>
-                    <span className="text-[10px] font-semibold text-neutral-500 dark:text-neutral-400">
-                      Güvenlik: {passwordStrength.label}
-                    </span>
-                  </div>
-                )}
-
-                {authMode === 'email-register' && (
-                  <div className="mt-2.5">
-                    <label className="block text-xs font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                      Şifreyi Onayla
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-neutral-400 absolute left-3 top-3" />
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Şifrenizi tekrar girin"
-                        data-testid="auth-confirm-password-input"
-                        className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 dark:bg-[#2d2f34] text-neutral-900 dark:text-white rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs focus:outline-hidden"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold rounded-full text-xs transition cursor-pointer shadow-sm flex items-center justify-center gap-2 mt-2"
-            >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>
-                {authMode === 'email-register'
-                  ? 'Kayıt Ol ve Doğrula'
-                  : authMode === 'forgot-password'
-                  ? 'Şifre Sıfırlama Bağlantısı Gönder'
-                  : 'Giriş Yap'}
-              </span>
-            </button>
-
-            {authMode === 'forgot-password' && (
               <button
                 type="button"
                 onClick={() => {
-                  setAuthMode('email-login');
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
+                  onClose();
+                  onOpenSettingsSheet?.();
                 }}
-                className="w-full text-center text-xs text-neutral-500 hover:underline cursor-pointer pt-1"
+                aria-label="Account settings"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-100 transition cursor-pointer shrink-0"
               >
-                Giriş ekranına dön
+                <MoreHorizontal className="w-4 h-4" />
               </button>
-            )}
-          </form>
-        )}
-
-        <div className="mt-5 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-center gap-1.5 text-[11px] text-neutral-400">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-          <span>Firebase Auth · Şifreli Güvenli Veri Saklama</span>
+            </div>
+          </div>
         </div>
+
+        <label className="flex items-center gap-3 text-[14px] text-[#3b3935] cursor-pointer pt-1">
+          <input
+            type="checkbox"
+            checked={Boolean(user.newsletterOptIn)}
+            onChange={(e) => onUpdateUser({ newsletterOptIn: e.target.checked })}
+            className="w-4.5 h-4.5 rounded border border-stone-300 accent-[#1b1a18] cursor-pointer"
+          />
+          <span>Yes, keep me posted on what&apos;s new</span>
+        </label>
+
+        {user.isGuest ? (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenAuthModal();
+            }}
+            className="w-full py-3 px-4 rounded-xl bg-[#22211f] hover:bg-[#312f2c] text-white text-[14px] font-medium flex items-center justify-center gap-2.5 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign In</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="account-signout-btn"
+            onClick={() => {
+              onClose();
+              onSignOut();
+            }}
+            className="w-full py-3 px-4 rounded-xl bg-[#22211f] hover:bg-[#312f2c] text-white text-[14px] font-medium flex items-center justify-center gap-2.5 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -994,7 +1129,7 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
       onPaste={handlePaste}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs overflow-y-auto"
     >
       <div
         data-testid="feedback-modal-panel"
@@ -1994,7 +2129,7 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between p-4 sm:p-6 bg-gradient-to-b from-[#070b14] via-[#101726] to-[#05070c] text-white overflow-y-auto">
+    <div className="fixed inset-0 z-[60] flex flex-col items-center justify-between p-4 sm:p-6 bg-gradient-to-b from-[#070b14] via-[#101726] to-[#05070c] text-white overflow-y-auto">
       {/* Top Studio Header */}
       <div className="w-full max-w-3xl flex flex-wrap items-center justify-between gap-2 pt-1 shrink-0">
         <div className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/10">

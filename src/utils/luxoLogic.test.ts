@@ -106,7 +106,7 @@ test('sanitizeLuxoBrand redacts gmail PII while preserving global AI model names
     'Merhaba ChatGPT, Claude, DeepSeek ve Higgsfield ekibi, ornek.kullanici@gmail.com adresine yazın.';
   const cleaned = sanitizeLuxoBrand(raw);
   assert.equal(cleaned.includes('@gmail.com'), false);
-  assert.ok(cleaned.includes('Luxo Destek Merkezi'));
+  assert.ok(cleaned.includes('Theo Destek Merkezi'));
   assert.ok(cleaned.includes('ChatGPT'));
   assert.ok(cleaned.includes('Claude'));
   assert.ok(cleaned.includes('DeepSeek'));
@@ -260,7 +260,7 @@ test('Social share URL builder, parser, and OpenGraph meta generator work end-to
   assert.equal(parsed?.contentType, 'chat');
 
   const og = buildOpenGraphMeta('https://example.run.app', parsed);
-  assert.ok(og.title.includes('Luxo AI'));
+  assert.ok(og.title.includes('Theo AI'));
   assert.ok(og.ogImageUrl.includes('/api/og-image?'));
   assert.ok(og.description.length >= 40 && og.description.length <= 160);
 });
@@ -354,22 +354,24 @@ test('resolvePublicAppUrl converts private ais-dev URLs into public ais-pre URLs
   );
 });
 
-test('cleanAssistantResponse enforces concise length, strips robotic self-intros, Argon Studio mentions, and decorative symbols', () => {
+test('cleanAssistantResponse preserves Markdown headings/italics/full answers while stripping robotic self-intros, Argon Studio mentions, and decorative symbols', () => {
   const dirty =
     'Claude 4 Sonnet olarak yanıt veriyorum. ### ✦ ⚡ Başlık\n> Önemli not: *detaylı* açıklama.\nBu kodu Argon Kod Stüdyosu içinde canlı çalıştırabilir veya Stüdyoda Aç butonuna tıklayabilirsiniz. Doğrudan ve sade cevap burada yer alıyor.';
   const cleaned = cleanAssistantResponse(dirty);
   assert.equal(/olarak\s+yanıt\s+veriyorum/iu.test(cleaned), false);
   assert.equal(/argon\s+kod\s+stüdyo|stüdyoda\s+aç/iu.test(cleaned), false);
-  assert.equal(/[✦⚡#>*]/.test(cleaned), false);
+  assert.equal(/[✦⚡]/.test(cleaned), false);
+  assert.ok(cleaned.includes('###'));
+  assert.ok(cleaned.includes('*detaylı*'));
   assert.ok(cleaned.includes('Doğrudan ve sade cevap burada yer alıyor.'));
 
-  const overlyLong = Array.from(
+  const multiParagraph = Array.from(
     { length: 25 },
     (_, i) => `Bu cümle numara ${i + 1} olup test amacıyla uzatılmıştır.`
   ).join(' ');
-  const capped = cleanAssistantResponse(overlyLong);
-  assert.ok(capped.length <= 680);
-  assert.ok(capped.endsWith('.'));
+  const preserved = cleanAssistantResponse(multiParagraph);
+  assert.ok(preserved.length > 680);
+  assert.ok(preserved.includes('numara 25'));
 
   const fusion = buildConsensusFusionPrompt(
     'Önbellek stratejisi nedir?',
@@ -901,9 +903,9 @@ test('All 122 models support precision tuning options and verifyAndRepairModelOu
   assert.ok(repaired.endsWith('```'));
 });
 
-test('All 122 models are statically locked by default with full token limits while preserving 13 open chat entries & 109 catalog entries', () => {
-  assert.equal(PUBLIC_CHAT_MODEL_IDS.length, 13);
-  assert.equal(EXTENDED_CATALOG_MODEL_IDS.length, 109);
+test('All 122 models are statically locked by default with full token limits while preserving 15 open chat entries & 107 catalog entries', () => {
+  assert.equal(PUBLIC_CHAT_MODEL_IDS.length, 15);
+  assert.equal(EXTENDED_CATALOG_MODEL_IDS.length, 107);
   assert.equal(
     PUBLIC_CHAT_MODEL_IDS.length + EXTENDED_CATALOG_MODEL_IDS.length,
     LUXO_MODEL_IDS.length
@@ -923,9 +925,11 @@ test('All 122 models are statically locked by default with full token limits whi
   }
 
   for (const openId of [
-    'gemini-3-1-flash-lite',
     'gemini-4-hydrogen',
+    'gemini-4-argon',
     'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-3-1-flash-lite',
     'gemini-flash-latest',
     'luxo-auto-router',
     'luxo-flash',
@@ -951,10 +955,10 @@ test('All 122 models are statically locked by default with full token limits whi
   assert.equal(LUXO_MODELS['claude-5-5-haiku']?.name, 'Claude Haiku 5.5');
 
   const defaultList = getSelectableChatModelIds('gemini-4-carbon', false);
-  assert.equal(defaultList.length, 13);
+  assert.equal(defaultList.length, 15);
 
   const pinnedExtendedList = getSelectableChatModelIds('deepseek-r2', false);
-  assert.equal(pinnedExtendedList.length, 14);
+  assert.equal(pinnedExtendedList.length, 16);
   assert.equal(pinnedExtendedList[0], 'deepseek-r2');
 
   const unlockedAllList = getSelectableChatModelIds('gemini-4-carbon', true);

@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MotionConfig } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import {
   ArrowRight,
   Check,
@@ -30,6 +30,7 @@ import {
   GeneratedVisual,
   InlineAttachmentPayload,
   KnowledgeDocSummary,
+  LastRequestDebugInfo,
   LibraryItem,
   LuxoModelCategory,
   LuxoModelId,
@@ -46,6 +47,7 @@ import {
   SelfEvolutionState,
   SharedContentPayload,
   SynthesisMode,
+  TechnicalErrorDetailClient,
   TokenUsageMetadata,
   TrainingConsentStatus,
   VisualAspectRatio,
@@ -72,8 +74,13 @@ import {
   shouldGenerateImageInChat,
   shouldGenerateVideoInChat,
   validateModelCatalogPassword,
-  verifyAndRepairModelOutput,
 } from './utils/luxoLogic';
+import {
+  DEFAULT_SYSTEM_INSTRUCTION,
+  getModelById,
+  normalizeLegacyModelId,
+} from './config/models';
+import type { ModelTestOutcome } from './components/ModelSelectorDropdown';
 import {
   checkTokenQuotaForRequest,
   DEFAULT_PROVIDER_STATUS,
@@ -97,7 +104,10 @@ import {
 import { useRealtimeCollab } from './hooks/useRealtimeCollab';
 import {
   auth,
+  batchDeleteUserChatsInFirestore,
   ensureAndSyncUserProfile,
+  fetchMoreUserChatsPage,
+  FirestorePageCursor,
   isBootstrappedAdminEmail,
   loginWithEmailPassword,
   onAuthStateChanged,
@@ -149,6 +159,20 @@ const AuthModal = React.lazy(() =>
   retryDynamicImport(() =>
     import('./components/Modals').then((m) => ({
       default: m.AuthModal,
+    }))
+  )
+);
+const AccountModal = React.lazy(() =>
+  retryDynamicImport(() =>
+    import('./components/Modals').then((m) => ({
+      default: m.AccountModal,
+    }))
+  )
+);
+const SettingsSheetModal = React.lazy(() =>
+  retryDynamicImport(() =>
+    import('./components/SettingsSheetModal').then((m) => ({
+      default: m.SettingsSheetModal,
     }))
   )
 );
@@ -360,13 +384,27 @@ function readFileAsInlineAttachment(
   });
 }
 
+function createClientId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function stripSensitiveUserFields(raw: Record<string, unknown>): LuxoUser {
   const safeName = sanitizeDisplayName(String(raw.name || 'Misafir Kullanıcı'));
+  const rawDefaultModel = typeof raw.defaultModelId === 'string' ? raw.defaultModelId : '';
+  const validDefaultModel =
+    rawDefaultModel && (rawDefaultModel in LUXO_MODELS || Boolean(getModelById(rawDefaultModel)))
+      ? (rawDefaultModel as LuxoModelId)
+      : DEFAULT_WORKING_MODEL_ID;
   return {
     id: String(raw.id || 'guest-init'),
     name: safeName,
-    avatarText: String(raw.avatarText || 'LX').slice(0, 4),
+    avatarText: String(raw.avatarText || 'TH').slice(0, 4),
     avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
+    email: typeof raw.email === 'string' ? raw.email : undefined,
+    newsletterOptIn: Boolean(raw.newsletterOptIn),
     isGuest: raw.isGuest !== false,
     emailVerified:
       typeof raw.emailVerified === 'boolean' ? raw.emailVerified : true,
@@ -382,9 +420,10 @@ function stripSensitiveUserFields(raw: Record<string, unknown>): LuxoUser {
         ? raw.theme
         : 'dark',
     accentColor: String(raw.accentColor || '#7c3aed'),
-    customInstructions: sanitizeLuxoBrand(
-      String(raw.customInstructions || '')
-    ),
+    customInstructions:
+      raw.customInstructions === undefined
+        ? DEFAULT_SYSTEM_INSTRUCTION
+        : sanitizeLuxoBrand(String(raw.customInstructions)),
     customTone: typeof raw.customTone === 'string' ? raw.customTone : 'Varsayılan',
     customWarmth:
       typeof raw.customWarmth === 'string' ? raw.customWarmth : 'Varsayılan',
@@ -410,17 +449,20 @@ function stripSensitiveUserFields(raw: Record<string, unknown>): LuxoUser {
       raw.codeTheme === 'dracula' || raw.codeTheme === 'light'
         ? raw.codeTheme
         : 'dark',
-    defaultModelId:
-      typeof raw.defaultModelId === 'string' && raw.defaultModelId in LUXO_MODELS
-        ? (raw.defaultModelId as LuxoModelId)
-        : DEFAULT_WORKING_MODEL_ID,
+    defaultModelId: validDefaultModel,
     reasoningLevel:
       raw.reasoningLevel === 'fast' || raw.reasoningLevel === 'deep'
         ? raw.reasoningLevel
         : 'balanced',
     showThinkingSteps: raw.showThinkingSteps !== false,
     temperature:
-      typeof raw.temperature === 'number' ? Math.max(0, Math.min(1, raw.temperature)) : 0.7,
+      typeof raw.temperature === 'number'
+        ? Math.max(0, Math.min(2, raw.temperature))
+        : 0.7,
+    maxTokens:
+      typeof raw.maxTokens === 'number'
+        ? Math.max(256, Math.min(32768, raw.maxTokens))
+        : 4096,
     compactLayout: Boolean(raw.compactLayout),
     streamSpeed:
       raw.streamSpeed === 'turbo' || raw.streamSpeed === 'instant'
@@ -445,7 +487,8 @@ function stripSensitiveUserFields(raw: Record<string, unknown>): LuxoUser {
 
 export default function App() {
   const [user, setUser] = useState<LuxoUser>(() => {
-    const saved = localStorage.getItem('luxo_user');
+    const saved =
+      localStorage.getItem('theo_user') || localStorage.getItem('luxo_user');
     if (saved) {
       try {
         const parsed = JSON.parse(saved) as Record<string, unknown>;
@@ -498,10 +541,19 @@ export default function App() {
     if (v === 'library') return 'library';
     if (v === 'projects') return 'projects';
     if (v === 'settings') return 'settings';
-    if (params.get('welcome') === '1' && params.get('autostart') !== '1') {
+    if (params.get('autostart') === '1') {
+      return 'chat';
+    }
+    if (params.get('welcome') === '1') {
       return 'welcome';
     }
-    return 'home';
+    const hasOnboarded =
+      localStorage.getItem('theo_has_onboarded') === 'true' ||
+      localStorage.getItem('luxo_has_onboarded') === 'true';
+    if (hasOnboarded || !user.isGuest) {
+      return 'chat';
+    }
+    return 'welcome';
   });
 
   const [chats, setChats] = useState<ChatThread[]>(() => {
@@ -516,6 +568,7 @@ export default function App() {
             )
             .map((c) => ({
               ...c,
+              modelId: normalizeLegacyModelId(c.modelId) as LuxoModelId,
               messages: (c.messages || []).map((m) =>
                 m.role === 'assistant'
                   ? {
@@ -547,7 +600,12 @@ export default function App() {
   >(() => loadDailyTokenUsage());
 
   const [activeModelId, setActiveModelId] = useState<LuxoModelId>(() => {
-    const def = user.defaultModelId;
+    const def = normalizeLegacyModelId(
+      user.defaultModelId || DEFAULT_WORKING_MODEL_ID
+    ) as LuxoModelId;
+    if (getModelById(def)) {
+      return def;
+    }
     if (
       def &&
       def in LUXO_MODELS &&
@@ -598,6 +656,11 @@ export default function App() {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [isSettingsSheetOpen, setIsSettingsSheetOpen] = useState(false);
+  const [settingsSheetTab, setSettingsSheetTab] = useState<
+    'general' | 'notifications' | 'connectors'
+  >('general');
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isVoiceCommandModalOpen, setIsVoiceCommandModalOpen] = useState(false);
   const [dashboardFocusSection, setDashboardFocusSection] = useState<
@@ -621,6 +684,9 @@ export default function App() {
   const [isKeyboardShortcutsOpen, setIsKeyboardShortcutsOpen] = useState(false);
   const [compareTriggerCount, setCompareTriggerCount] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [chatCursor, setChatCursor] = useState<FirestorePageCursor | null>(null);
+  const [hasMoreChats, setHasMoreChats] = useState(false);
+  const [isLoadingMoreChats, setIsLoadingMoreChats] = useState(false);
   const [isCatalogUnlocked, setIsCatalogUnlocked] = useState<boolean>(() => {
     try {
       return localStorage.getItem('luxo_model_catalog_unlocked') === 'true';
@@ -705,12 +771,19 @@ export default function App() {
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isGmailModalOpen, setIsGmailModalOpen] = useState(false);
 
-  // ======================== LUXO AI V2 PLATFORM STATE ========================
+  // ======================== THEO AI V2 PLATFORM STATE ========================
   const [catalogModels, setCatalogModels] = useState<CatalogModelEntry[]>([]);
   const [platformProviders, setPlatformProviders] = useState<PlatformProviderConfig[]>([]);
-  const [zeroCostPolicy, setZeroCostPolicy] = useState<ZeroCostPolicyState>(
-    DEFAULT_ZERO_COST_POLICY
-  );
+  const [freeLlmStatus, setFreeLlmStatus] = useState<{
+    configured: boolean;
+    syncedCount: number;
+    lastSyncedAt?: number;
+    lastError?: string;
+  } | null>(null);
+  const [zeroCostPolicy, setZeroCostPolicy] = useState<ZeroCostPolicyState>({
+    ...DEFAULT_ZERO_COST_POLICY,
+    enabled: false,
+  });
   const [favoriteModelIds, setFavoriteModelIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('luxo_v2_favorite_models');
@@ -721,7 +794,7 @@ export default function App() {
     } catch {
       // ignore
     }
-    return ['gemini-2.5-flash', 'gemini-4-hydrogen', 'luxo-auto-router'];
+    return [DEFAULT_WORKING_MODEL_ID];
   });
   const [recentModelIds, setRecentModelIds] = useState<string[]>(() => {
     try {
@@ -733,14 +806,19 @@ export default function App() {
     } catch {
       // ignore
     }
-    return ['gemini-2.5-flash', 'gemini-3-1-flash-lite'];
+    return [DEFAULT_WORKING_MODEL_ID];
   });
   const [assistants, setAssistants] = useState<AssistantPersona[]>(() => {
     try {
       const saved = localStorage.getItem('luxo_v2_assistants');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((a: AssistantPersona) => ({
+            ...a,
+            defaultModelId: normalizeLegacyModelId(a.defaultModelId),
+          }));
+        }
       }
     } catch {
       // ignore
@@ -755,7 +833,7 @@ export default function App() {
           'Designs production TypeScript, React, and backend architectures with clean APIs and defensive error handling.',
         systemPrompt:
           'You are a Principal Full-Stack Architect. Provide concise, production-ready TypeScript/React/Node solutions with edge-case validation and clear trade-offs.',
-        defaultModelId: 'gemini-2.5-flash',
+        defaultModelId: DEFAULT_WORKING_MODEL_ID,
         temperature: 0.25,
         capabilities: ['code', 'reasoning', 'architecture'],
         knowledgeDocIds: [],
@@ -772,7 +850,7 @@ export default function App() {
           'Synthesizes complex technical or market topics into structured executive briefs with verified sources.',
         systemPrompt:
           'You are a Deep Research Analyst. Break down claims systematically, highlight assumptions, and cite sources clearly.',
-        defaultModelId: 'gemini-4-hydrogen',
+        defaultModelId: 'gemini-3-5-flash-lite',
         temperature: 0.35,
         capabilities: ['research', 'web-search', 'analysis'],
         knowledgeDocIds: [],
@@ -789,7 +867,7 @@ export default function App() {
           'Crafts crisp documentation, changelogs, and multilingual product copy without fluff.',
         systemPrompt:
           'You are an Editorial Product Writer. Write clear, high-signal documentation and copy tailored to the user language.',
-        defaultModelId: 'gemini-3-1-flash-lite',
+        defaultModelId: DEFAULT_WORKING_MODEL_ID,
         temperature: 0.65,
         capabilities: ['writing', 'localization'],
         knowledgeDocIds: [],
@@ -806,7 +884,7 @@ export default function App() {
           'Audits endpoints, auth flows, Firestore rules, and SSRF/XSS vectors with actionable fixes.',
         systemPrompt:
           'You are a Senior Application Security Engineer. Identify concrete vulnerabilities and supply minimal, hardened patches.',
-        defaultModelId: 'gemini-2.5-flash',
+        defaultModelId: DEFAULT_WORKING_MODEL_ID,
         temperature: 0.2,
         capabilities: ['security', 'code', 'audit'],
         knowledgeDocIds: [],
@@ -823,7 +901,12 @@ export default function App() {
       const saved = localStorage.getItem('luxo_v2_prompts');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((p: PromptTemplateRecord) => ({
+            ...p,
+            recommendedModelId: normalizeLegacyModelId(p.recommendedModelId),
+          }));
+        }
       }
     } catch {
       // ignore
@@ -837,7 +920,7 @@ export default function App() {
         description: 'Audit an endpoint or module for bottlenecks, failure modes, and security gaps.',
         content:
           'Review this architecture/code for: 1) single points of failure, 2) auth & input validation gaps, 3) latency bottlenecks, and 4) concrete refactored code.',
-        recommendedModelId: 'gemini-2.5-flash',
+        recommendedModelId: DEFAULT_WORKING_MODEL_ID,
         isFavorite: true,
         usageCount: 14,
         createdAt: now,
@@ -849,7 +932,7 @@ export default function App() {
         description: 'Turn any topic into a structured brief with key risks, trade-offs, and next steps.',
         content:
           'Create a crisp executive brief on the topic below: Core Thesis, Key Evidence, Trade-offs & Risks, and Recommended Action Plan.',
-        recommendedModelId: 'gemini-4-hydrogen',
+        recommendedModelId: 'gemini-3-5-flash-lite',
         isFavorite: true,
         usageCount: 9,
         createdAt: now,
@@ -861,7 +944,7 @@ export default function App() {
         description: 'Diagnose slow queries and propose composite indexes and schema improvements.',
         content:
           'Analyze the following query and schema. Identify full-table scans, N+1 patterns, and provide optimal indexes and rewritten SQL.',
-        recommendedModelId: 'gemini-2.5-flash',
+        recommendedModelId: DEFAULT_WORKING_MODEL_ID,
         isFavorite: false,
         usageCount: 7,
         createdAt: now,
@@ -873,7 +956,7 @@ export default function App() {
         description: 'Generate an accessible React + Tailwind layout spec with states and keyboard behavior.',
         content:
           'Design an accessible React + Tailwind CSS component spec including empty, loading, error states, keyboard navigation, and responsive breakpoints.',
-        recommendedModelId: 'gemini-3-1-flash-lite',
+        recommendedModelId: DEFAULT_WORKING_MODEL_ID,
         isFavorite: false,
         usageCount: 11,
         createdAt: now,
@@ -885,7 +968,7 @@ export default function App() {
         description: 'Convert raw commits or feature notes into customer-ready release highlights.',
         content:
           'Turn these engineering notes into concise, user-focused release notes grouped by New Features, Improvements, and Fixes.',
-        recommendedModelId: 'gemini-3-1-flash-lite',
+        recommendedModelId: DEFAULT_WORKING_MODEL_ID,
         isFavorite: false,
         usageCount: 5,
         createdAt: now,
@@ -897,7 +980,7 @@ export default function App() {
         description: 'Answer strictly from attached Knowledge Base documents and list unsupported gaps.',
         content:
           'Answer the question using only the attached Knowledge Base context. Explicitly flag anything not covered in the source documents.',
-        recommendedModelId: 'gemini-2.5-flash',
+        recommendedModelId: DEFAULT_WORKING_MODEL_ID,
         isFavorite: true,
         usageCount: 12,
         createdAt: now,
@@ -909,7 +992,15 @@ export default function App() {
       const saved = localStorage.getItem('luxo_v2_workflows');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((wf: WorkflowDefinition) => ({
+            ...wf,
+            steps: (wf.steps || []).map((st) => ({
+              ...st,
+              modelId: normalizeLegacyModelId(st.modelId),
+            })),
+          }));
+        }
       }
     } catch {
       // ignore
@@ -928,7 +1019,7 @@ export default function App() {
             title: 'Requirements & Edge Cases',
             instruction:
               'Extract functional requirements, non-functional constraints, and top 5 edge cases from the input.',
-            modelId: 'gemini-2.5-flash',
+            modelId: DEFAULT_WORKING_MODEL_ID,
             usePreviousOutput: false,
           },
           {
@@ -936,7 +1027,7 @@ export default function App() {
             title: 'Implementation & Test Plan',
             instruction:
               'Using the previous requirements, outline the modular architecture, API endpoints, and concrete verification checklist.',
-            modelId: 'gemini-2.5-flash',
+            modelId: 'gemini-3-5-flash-lite',
             usePreviousOutput: true,
           },
         ],
@@ -954,7 +1045,7 @@ export default function App() {
             title: 'Fact & Risk Extraction',
             instruction:
               'Extract key metrics, facts, open questions, and risks as bullet points.',
-            modelId: 'gemini-3-1-flash-lite',
+            modelId: DEFAULT_WORKING_MODEL_ID,
             usePreviousOutput: false,
           },
           {
@@ -962,7 +1053,7 @@ export default function App() {
             title: 'Stakeholder Memo',
             instruction:
               'Rewrite the extracted findings into a crisp 3-paragraph executive memo with clear next actions.',
-            modelId: 'gemini-2.5-flash',
+            modelId: 'gemini-3-5-flash-lite',
             usePreviousOutput: true,
           },
         ],
@@ -985,8 +1076,8 @@ export default function App() {
     return [];
   });
   const [arenaInitialModels, setArenaInitialModels] = useState<string[]>([
-    'gemini-2.5-flash',
-    'gemini-4-hydrogen',
+    DEFAULT_WORKING_MODEL_ID,
+    'gemini-3-5-flash-lite',
   ]);
   const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined' || window.innerWidth < 1280) {
@@ -998,9 +1089,20 @@ export default function App() {
     } catch {
       // ignore
     }
-    return true;
+    return false;
   });
   const [providersLoaded, setProvidersLoaded] = useState(false);
+  const [providerEnvMap, setProviderEnvMap] = useState<{
+    GEMINI_API_KEY: boolean;
+    OPENROUTER_API_KEY: boolean;
+    UNOROUTER_API_KEY: boolean;
+  }>({
+    GEMINI_API_KEY: false,
+    OPENROUTER_API_KEY: false,
+    UNOROUTER_API_KEY: false,
+  });
+  const [lastDebugInfo, setLastDebugInfo] =
+    useState<LastRequestDebugInfo | null>(null);
   const wasDesktopRightPanelRef = useRef<boolean>(
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : false
   );
@@ -1093,7 +1195,7 @@ export default function App() {
         const roomThread: ChatThread = {
           id: roomThreadId,
           title: `Ortak Oda · #${joinedRoomId}`,
-          modelId: 'gemini-4-argon',
+          modelId: DEFAULT_WORKING_MODEL_ID,
           createdAt: Date.now(),
           updatedAt: Date.now(),
           messages: initMessages,
@@ -1141,7 +1243,7 @@ export default function App() {
         const createdRoomThread: ChatThread = {
           id: roomThreadId,
           title: `Ortak Oda · #${collab.roomId}`,
-          modelId: remoteMsg.modelId || 'gemini-4-argon',
+          modelId: remoteMsg.modelId || DEFAULT_WORKING_MODEL_ID,
           createdAt: Date.now(),
           updatedAt: Date.now(),
           messages: [remoteMsg],
@@ -1341,6 +1443,7 @@ export default function App() {
           setUser((prev) => ({
             ...prev,
             ...synced,
+            email: fbUser.email || prev.email || undefined,
             isGuest: false,
             emailVerified: Boolean(fbUser.emailVerified),
             guestMessageCount: 0,
@@ -1351,24 +1454,30 @@ export default function App() {
               prev.isUnlockedDevHelper ||
               localStorage.getItem('luxo_dev_helper_unlocked') === 'true',
           }));
+          localStorage.setItem('theo_has_onboarded', 'true');
           localStorage.setItem('luxo_has_onboarded', 'true');
-          setCurrentView((v) => (v === 'welcome' ? 'home' : v));
+          setCurrentView((v) => (v === 'welcome' ? 'chat' : v));
 
           if (fbUser.emailVerified) {
-            unsubChats = subscribeUserChats(fbUser.uid, (cloudChats) => {
-              if (cloudChats.length > 0) {
-                setChats((prev) => {
-                  const localIds = new Set(prev.map((p) => p.id));
-                  const merged = [...prev];
-                  for (const cc of cloudChats) {
-                    if (!localIds.has(cc.id)) {
-                      merged.unshift(cc);
+            unsubChats = subscribeUserChats(
+              fbUser.uid,
+              (cloudChats, meta) => {
+                if (cloudChats.length > 0) {
+                  setChats((prev) => {
+                    const localIds = new Set(prev.map((p) => p.id));
+                    const merged = [...prev];
+                    for (const cc of cloudChats) {
+                      if (!localIds.has(cc.id)) {
+                        merged.unshift(cc);
+                      }
                     }
-                  }
-                  return merged;
-                });
+                    return merged;
+                  });
+                }
+                setChatCursor(meta?.nextCursor || null);
+                setHasMoreChats(Boolean(meta?.hasMore));
               }
-            });
+            );
           }
         } catch {
           // handled by firebase error logger
@@ -1383,8 +1492,36 @@ export default function App() {
     };
   }, []);
 
+  const handleLoadMoreChats = async () => {
+    if (!auth.currentUser || !chatCursor || isLoadingMoreChats) return;
+    setIsLoadingMoreChats(true);
+    try {
+      const res = await fetchMoreUserChatsPage(auth.currentUser.uid, chatCursor);
+      if (res.chats.length > 0) {
+        setChats((prev) => {
+          const localIds = new Set(prev.map((p) => p.id));
+          const merged = [...prev];
+          for (const cc of res.chats) {
+            if (!localIds.has(cc.id)) {
+              merged.push(cc);
+            }
+          }
+          return merged;
+        });
+      }
+      setChatCursor(res.nextCursor);
+      setHasMoreChats(res.hasMore);
+    } catch {
+      // ignore
+    } finally {
+      setIsLoadingMoreChats(false);
+    }
+  };
+
   useEffect(() => {
-    localStorage.setItem('luxo_user', JSON.stringify(user));
+    const serialized = JSON.stringify(user);
+    localStorage.setItem('theo_user', serialized);
+    localStorage.setItem('luxo_user', serialized);
     if (user.isUnlockedDev) {
       localStorage.setItem('luxo_dev_unlocked', 'true');
     }
@@ -1455,7 +1592,26 @@ export default function App() {
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.models)) {
-        setCatalogModels(data.models as CatalogModelEntry[]);
+        const list = data.models as CatalogModelEntry[];
+        setCatalogModels(list);
+        const readyChat = list.filter(
+          (m) =>
+            m.executable &&
+            m.enabled !== false &&
+            (!Array.isArray(m.capabilities) ||
+              m.capabilities.length === 0 ||
+              !m.capabilities.every((c) => c === 'Embedding' || c === 'Audio'))
+        );
+        if (readyChat.length > 0) {
+          setActiveModelId((curr) => {
+            if (readyChat.some((m) => m.id === curr)) return curr;
+            const preferred =
+              readyChat.find((m) => m.id === DEFAULT_WORKING_MODEL_ID) ||
+              readyChat.find((m) => m.providerId === 'google') ||
+              readyChat[0];
+            return (preferred?.id || readyChat[0].id) as LuxoModelId;
+          });
+        }
       }
       if (Array.isArray(data?.providers)) {
         const nextProvidersList = data.providers as PlatformProviderConfig[];
@@ -1469,8 +1625,48 @@ export default function App() {
       if (data?.zeroCostPolicy) {
         setZeroCostPolicy(data.zeroCostPolicy as ZeroCostPolicyState);
       }
+      if (data?.freellm) {
+        setFreeLlmStatus(
+          data.freellm as {
+            configured: boolean;
+            syncedCount: number;
+            lastSyncedAt?: number;
+            lastError?: string;
+          }
+        );
+      }
     } catch {
       // ignore transient network error
+    }
+  };
+
+  const handleSyncFreeLlm = async (): Promise<{
+    ok: boolean;
+    syncedCount?: number;
+    error?: string;
+  }> => {
+    try {
+      const res = await fetch('/api/freellm/sync', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      await refreshPlatformCatalog();
+      if (!res.ok || !data?.ok) {
+        return {
+          ok: false,
+          error:
+            typeof data?.error === 'string' && data.error.trim()
+              ? data.error
+              : `HTTP ${res.status}`,
+        };
+      }
+      return {
+        ok: true,
+        syncedCount: typeof data.syncedCount === 'number' ? data.syncedCount : 0,
+      };
+    } catch {
+      return {
+        ok: false,
+        error: 'FreeLLM sunucu bağlantısı kurulamadı.',
+      };
     }
   };
 
@@ -1566,6 +1762,32 @@ export default function App() {
     });
     void refreshKnowledgeDocs();
 
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.env) {
+          setProviderEnvMap({
+            GEMINI_API_KEY: Boolean(data.env.GEMINI_API_KEY),
+            OPENROUTER_API_KEY: Boolean(data.env.OPENROUTER_API_KEY),
+            UNOROUTER_API_KEY: Boolean(data.env.UNOROUTER_API_KEY),
+          });
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/models')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.env) {
+          setProviderEnvMap({
+            GEMINI_API_KEY: Boolean(data.env.GEMINI_API_KEY),
+            OPENROUTER_API_KEY: Boolean(data.env.OPENROUTER_API_KEY),
+            UNOROUTER_API_KEY: Boolean(data.env.UNOROUTER_API_KEY),
+          });
+        }
+      })
+      .catch(() => {});
+
     fetch('/api/providers/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -1576,15 +1798,17 @@ export default function App() {
           } as ProviderConnectionStatusMap;
           setProviderStatus(nextProviders);
           setActiveModelId((curr) => {
+            const normalized = normalizeLegacyModelId(curr) as LuxoModelId;
+            if (getModelById(normalized)) return normalized;
             const avail = isModelExecutableWithProviders(
-              curr,
+              normalized,
               nextProviders,
               userRef.current,
-              LUXO_MODELS[curr]?.allowGuest !== false
+              LUXO_MODELS[normalized]?.allowGuest !== false
             );
-            if (avail.unlocked) return curr;
+            if (avail.unlocked) return normalized;
             if (nextProviders.google) return DEFAULT_WORKING_MODEL_ID;
-            return curr;
+            return normalized;
           });
         }
       })
@@ -1886,23 +2110,71 @@ export default function App() {
     });
     if (
       partial.defaultModelId &&
-      partial.defaultModelId in LUXO_MODELS &&
+      (partial.defaultModelId in LUXO_MODELS || Boolean(getModelById(partial.defaultModelId))) &&
       (!activeChat || activeChat.messages.length === 0)
     ) {
       setActiveModelId(partial.defaultModelId);
     }
   };
 
+  const handleTestModel = async (modelId: string): Promise<ModelTestOutcome> => {
+    try {
+      const res = await fetch('/api/models/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelId }),
+      });
+      const data = await res.json().catch(() => null);
+      const statusCode = data?.statusCode || res.status;
+      setLastDebugInfo({
+        requestId: data?.requestId || createClientId('test'),
+        provider: data?.provider || getModelById(modelId)?.provider || 'unknown',
+        model: modelId,
+        resolvedModel: data?.resolvedModel,
+        statusCode,
+        latencyMs: data?.latencyMs,
+        finishReason: data?.ok ? 'test_ok' : 'test_error',
+        error: data?.error,
+        rawError: data?.technicalDetail?.rawError || data?.error,
+        timestamp: Date.now(),
+      });
+      return {
+        ok: Boolean(data?.ok),
+        latencyMs: data?.latencyMs,
+        statusCode,
+        error: data?.error || (!res.ok ? `HTTP ${res.status}` : undefined),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 500,
+        error: err instanceof Error ? err.message : 'Bağlantı testi başarısız',
+      };
+    }
+  };
+
+  const handleValidateModels = async () => {
+    try {
+      const res = await fetch('/api/models/validate');
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
+
   const handleSkipToGuest = () => {
     setUser((prev) => ({ ...prev, isGuest: true, guestMessageCount: 0 }));
+    localStorage.setItem('theo_has_onboarded', 'true');
     localStorage.setItem('luxo_has_onboarded', 'true');
-    setCurrentView('home');
+    setCurrentView('chat');
   };
 
   const handleFirebaseGoogleSignIn = async () => {
     await signInWithGoogleFirebase();
+    localStorage.setItem('theo_has_onboarded', 'true');
     localStorage.setItem('luxo_has_onboarded', 'true');
-    setCurrentView('home');
+    setCurrentView('chat');
   };
 
   const handleSignOut = async () => {
@@ -1915,11 +2187,12 @@ export default function App() {
       stripSensitiveUserFields({
         id: `guest-${Date.now()}`,
         name: 'Misafir Kullanıcı',
-        avatarText: 'LX',
+        avatarText: 'TH',
         isGuest: true,
         guestMessageCount: 0,
       })
     );
+    localStorage.removeItem('theo_has_onboarded');
     localStorage.removeItem('luxo_has_onboarded');
     setCurrentView('welcome');
   };
@@ -2301,30 +2574,53 @@ export default function App() {
             availableProviders: providerStatus,
           })
         : null;
-    const routedModelId: LuxoModelId =
+    let routedModelId: LuxoModelId =
       autoRouterDecision?.targetModelId || activeModelId;
+    if (catalogModels.length > 0 && activeModelId === 'luxo-auto-router') {
+      const candidate = catalogModels.find((m) => m.id === routedModelId);
+      if (!candidate || !candidate.executable) {
+        const firstVerified =
+          catalogModels.find(
+            (m) =>
+              m.executable &&
+              m.enabled !== false &&
+              m.id !== 'luxo-auto-router' &&
+              (!Array.isArray(m.capabilities) ||
+                !m.capabilities.every((c) => c === 'Embedding' || c === 'Audio'))
+          ) || catalogModels.find((m) => m.executable);
+        if (firstVerified) {
+          routedModelId = firstVerified.id as LuxoModelId;
+        }
+      }
+    }
     trackRecentModel(routedModelId);
 
+    const isDefinedInModelConfig = Boolean(getModelById(routedModelId));
     const matchedCatalogModel = catalogModels.find((m) => m.id === routedModelId);
-    const baseAvailability =
-      matchedCatalogModel && !(routedModelId in LUXO_MODELS)
-        ? {
-            unlocked:
-              matchedCatalogModel.executable &&
-              (!zeroCostPolicy.enabled || matchedCatalogModel.zeroCostAllowed),
-            reasonLabelTr:
-              matchedCatalogModel.zeroCostReason ||
-              (matchedCatalogModel.executable
-                ? 'Canlı API Hazır'
-                : 'Sağlayıcı Anahtarı Gerekli'),
-          }
-        : isModelExecutableWithProviders(
-            routedModelId,
-            providerStatus,
-            user,
-            LUXO_MODELS[routedModelId]?.allowGuest !== false
-          );
+    const baseAvailability = isDefinedInModelConfig
+      ? {
+          unlocked: true,
+          reasonLabelTr: 'Sunucu yönlendirmesi hazır',
+        }
+      : matchedCatalogModel
+      ? {
+          unlocked:
+            matchedCatalogModel.executable &&
+            (!zeroCostPolicy.enabled || matchedCatalogModel.zeroCostAllowed),
+          reasonLabelTr:
+            matchedCatalogModel.zeroCostReason ||
+            (matchedCatalogModel.executable
+              ? 'Canlı API Hazır'
+              : 'Bu model şu anda aktif API üzerinde doğrulanamadı'),
+        }
+      : isModelExecutableWithProviders(
+          routedModelId,
+          providerStatus,
+          user,
+          LUXO_MODELS[routedModelId]?.allowGuest !== false
+        );
     const modelAvailability =
+      !isDefinedInModelConfig &&
       zeroCostPolicy.enabled &&
       matchedCatalogModel &&
       !matchedCatalogModel.zeroCostAllowed
@@ -2342,13 +2638,13 @@ export default function App() {
       dailyTokenUsage
     );
 
-    if (!modelAvailability.unlocked || !quotaCheck.allowed) {
+    if ((!isDefinedInModelConfig && !modelAvailability.unlocked) || !quotaCheck.allowed) {
       const targetTitle = cleanUserText.slice(0, 42) || 'Yeni Sohbet';
       let tChatId = activeChatId;
       let tChat = chats.find((c) => c.id === tChatId);
       if (!tChat) {
         const created: ChatThread = {
-          id: `chat_${Date.now()}`,
+          id: createClientId('chat'),
           title: targetTitle,
           modelId: routedModelId,
           projectId: activeProjectId || undefined,
@@ -2362,7 +2658,7 @@ export default function App() {
         setActiveChatId(created.id);
       }
       const uMsg: ChatMessage = {
-        id: `msg_${Date.now()}`,
+        id: createClientId('msg'),
         role: 'user',
         content: cleanUserText,
         timestamp: Date.now(),
@@ -2370,12 +2666,12 @@ export default function App() {
         authorColor: collab.myColor,
       };
       const blockReason = !modelAvailability.unlocked
-        ? `${LUXO_MODELS[routedModelId]?.name || routedModelId} şu an kilitli (${modelAvailability.reasonLabelTr}). Ayarlar > Yapay Zeka, API & Token Ayarları bölümünden sağlayıcı bağlantı durumunu görebilir veya API bağlantısı hazır bir model seçebilirsiniz.`
+        ? `${LUXO_MODELS[routedModelId]?.name || routedModelId} şu an kilitli (${modelAvailability.reasonLabelTr}).`
         : quotaCheck.reason === 'input_too_large'
         ? `İstem boyutu (~${quotaCheck.estimatedInputTokens} tok) bu modelin bağlam sınırını (${quotaCheck.maxInputTokens} tok) aşıyor.`
-        : `Günlük model token kotası doldu (${quotaCheck.usedTodayTokens}/${quotaCheck.dailyLimitTokens} tok). Token limiti ayarlarınızdan günlük kotayı artırabilirsiniz.`;
+        : `Günlük model token kotası doldu (${quotaCheck.usedTodayTokens}/${quotaCheck.dailyLimitTokens} tok).`;
       const errMsg: ChatMessage = {
-        id: `msg_lock_${Date.now() + 1}`,
+        id: createClientId('msg_lock'),
         role: 'assistant',
         content: blockReason,
         timestamp: Date.now() + 1,
@@ -2396,9 +2692,16 @@ export default function App() {
       return;
     }
 
+    const isExplicitMediaModel =
+      !isDefinedInModelConfig &&
+      /^(nano-banana|veo-|imagen-|flux-|wan-|kling-|higgsfield|sora|runway|seedance|hailuo|luma|pika|midjourney|gpt-image)/i.test(
+        String(routedModelId)
+      );
+
     const isVideoGenTurn =
       options?.forceMediaMode === 'video' ||
-      (options?.forceMediaMode !== 'image' &&
+      (isExplicitMediaModel &&
+        options?.forceMediaMode !== 'image' &&
         !options?.overrideVideoUrl &&
         !options?.overrideImageUrl &&
         !attachment &&
@@ -2407,7 +2710,8 @@ export default function App() {
     const isImageGenTurn =
       !isVideoGenTurn &&
       (options?.forceMediaMode === 'image' ||
-        (!options?.overrideImageUrl &&
+        (isExplicitMediaModel &&
+          !options?.overrideImageUrl &&
           !attachment &&
           shouldGenerateImageInChat(cleanUserText, routedModelId)));
 
@@ -2443,13 +2747,9 @@ export default function App() {
       ? chats.find((c) => c.id === targetChatId)
       : undefined;
 
-    if (targetChat) {
-      if (targetChat.messages.length === 0 && cleanUserText.trim()) {
-        targetChat.title = cleanChatTitle;
-      }
-    } else {
+    if (!targetChat) {
       const created: ChatThread = {
-        id: `chat_${Date.now()}`,
+        id: createClientId('chat'),
         title: cleanChatTitle,
         modelId: activeModelId,
         projectId: activeProjectId || undefined,
@@ -2473,7 +2773,7 @@ export default function App() {
       : undefined;
 
     const userMsg: ChatMessage = {
-      id: `msg_${Date.now()}`,
+      id: createClientId('msg'),
       role: 'user',
       content: cleanUserText,
       timestamp: Date.now(),
@@ -2526,7 +2826,7 @@ export default function App() {
     }
 
     setIsStreaming(true);
-    const aiMsgId = `msg_ai_${Date.now()}`;
+    const aiMsgId = createClientId('msg_ai');
     const placeholderAiMsg: ChatMessage = {
       id: aiMsgId,
       role: 'assistant',
@@ -2548,6 +2848,8 @@ export default function App() {
     let finalCitations: CitationItem[] | undefined;
     let finalFollowUps: string[] | undefined;
     let finalTokenUsage: TokenUsageMetadata | undefined;
+    let finalErrorDetail: TechnicalErrorDetailClient | undefined;
+    let finalDebugMeta: ChatMessage['debugMeta'] | undefined;
 
     if (isVideoGenTurn) {
       try {
@@ -2793,6 +3095,17 @@ export default function App() {
     const resolvedAssistant = options?.assistantId
       ? assistants.find((a) => a.id === options.assistantId) || activeAssistant
       : activeAssistant;
+    const effectiveTemperature =
+      resolvedAssistant?.temperature ??
+      (typeof user.temperature === 'number' ? user.temperature : 0.7);
+    const effectiveMaxTokens =
+      typeof user.maxTokens === 'number'
+        ? user.maxTokens
+        : quotaCheck.maxOutputTokens || 4096;
+    const effectiveSystem =
+      user.customInstructions && user.customInstructions.trim()
+        ? user.customInstructions
+        : DEFAULT_SYSTEM_INSTRUCTION;
 
     try {
       const response = await fetch('/api/chat', {
@@ -2806,8 +3119,11 @@ export default function App() {
             ...(m.inlineAttachment ? { inlineAttachment: m.inlineAttachment } : {}),
           })),
           modelId: routedModelId,
-          maxOutputTokens: quotaCheck.maxOutputTokens,
-          customInstructions: user.customInstructions,
+          system: effectiveSystem,
+          temperature: effectiveTemperature,
+          maxTokens: effectiveMaxTokens,
+          maxOutputTokens: effectiveMaxTokens,
+          customInstructions: effectiveSystem,
           customTone: user.customTone,
           customWarmth: user.customWarmth,
           customEnthusiasm: user.customEnthusiasm,
@@ -2833,7 +3149,6 @@ export default function App() {
           responseConciseness: user.responseConciseness || 'balanced',
           codeStrictness: user.codeStrictness || 'production',
           autoVerifyOutputs: user.autoVerifyOutputs !== false,
-          temperature: resolvedAssistant?.temperature ?? user.temperature,
           inlineAttachment,
           stream: true,
         }),
@@ -2841,19 +3156,44 @@ export default function App() {
 
       if (!response.ok) {
         const errPayload = await response.json().catch(() => null);
+        const definedModel = getModelById(routedModelId);
         const errMessage =
           (errPayload && typeof errPayload.error === 'string' && errPayload.error) ||
-          (response.status === 403
-            ? `${LUXO_MODELS[routedModelId]?.name || routedModelId} modeli için sunucu API anahtarı tanımlı olmadığından model kilitlidir.`
-            : `Sunucu hatası (HTTP ${response.status}). Lütfen bağlantıyı kontrol edip tekrar deneyin.`);
+          `Sunucu hatası (HTTP ${response.status}). Lütfen bağlantıyı kontrol edip tekrar deneyin.`;
         finalAssistantText = errMessage;
+        finalErrorDetail = errPayload?.technicalDetail || {
+          httpStatus: response.status,
+          provider: definedModel?.provider || 'server',
+          model: routedModelId,
+          rawError: errMessage,
+        };
+        setLastDebugInfo({
+          requestId: finalErrorDetail?.requestId || createClientId('req'),
+          provider: finalErrorDetail.provider,
+          model: routedModelId,
+          resolvedModel: definedModel?.modelId || routedModelId,
+          statusCode: response.status,
+          latencyMs: Date.now() - chatRequestStartMs,
+          temperature: effectiveTemperature,
+          maxTokens: effectiveMaxTokens,
+          streaming: true,
+          error: errMessage,
+          rawError: finalErrorDetail.rawError,
+          timestamp: Date.now(),
+        });
         setChats((prev) =>
           prev.map((c) =>
             c.id === targetChatId
               ? {
                   ...c,
                   messages: c.messages.map((m) =>
-                    m.id === aiMsgId ? { ...m, content: finalAssistantText } : m
+                    m.id === aiMsgId
+                      ? {
+                          ...m,
+                          content: finalAssistantText,
+                          errorDetail: finalErrorDetail,
+                        }
+                      : m
                   ),
                 }
               : c
@@ -2892,6 +3232,35 @@ export default function App() {
               }
               try {
                 const parsed = JSON.parse(payload);
+                if (parsed.error) {
+                  requestSucceeded = false;
+                  finalAssistantText = sanitizeLuxoBrand(String(parsed.error));
+                  finalErrorDetail = parsed.technicalDetail || {
+                    httpStatus: parsed.meta?.statusCode || 500,
+                    provider:
+                      parsed.meta?.provider ||
+                      getModelById(routedModelId)?.provider ||
+                      'server',
+                    model: routedModelId,
+                    requestId: parsed.meta?.requestId,
+                    rawError: String(parsed.error),
+                  };
+                  setLastDebugInfo({
+                    requestId: finalErrorDetail?.requestId || parsed.meta?.requestId || createClientId('req'),
+                    provider: finalErrorDetail.provider,
+                    model: routedModelId,
+                    resolvedModel: parsed.meta?.resolvedModel,
+                    statusCode: finalErrorDetail.httpStatus,
+                    latencyMs: parsed.meta?.latencyMs || Date.now() - chatRequestStartMs,
+                    finishReason: parsed.meta?.finishReason,
+                    temperature: effectiveTemperature,
+                    maxTokens: effectiveMaxTokens,
+                    streaming: true,
+                    error: finalAssistantText,
+                    rawError: finalErrorDetail.rawError,
+                    timestamp: Date.now(),
+                  });
+                }
                 if (parsed.meta) {
                   finalThinkingSteps = parsed.meta.thinkingSteps;
                   finalCitations = parsed.meta.citations;
@@ -2899,7 +3268,38 @@ export default function App() {
                   if (parsed.meta.tokenUsage) {
                     finalTokenUsage = parsed.meta.tokenUsage as TokenUsageMetadata;
                   }
-                  if (!recordedChatTelemetry) {
+                  finalDebugMeta = {
+                    requestId: parsed.meta.requestId,
+                    provider: parsed.meta.provider,
+                    resolvedModel: parsed.meta.resolvedModel,
+                    statusCode: parsed.meta.statusCode,
+                    latencyMs: parsed.meta.latencyMs,
+                    finishReason: parsed.meta.finishReason,
+                  };
+                  if (!parsed.error) {
+                    setLastDebugInfo({
+                      requestId: parsed.meta.requestId || createClientId('req'),
+                      provider:
+                        parsed.meta.provider ||
+                        getModelById(routedModelId)?.provider ||
+                        'server',
+                      model: routedModelId,
+                      resolvedModel: parsed.meta.resolvedModel,
+                      statusCode: parsed.meta.statusCode || 200,
+                      latencyMs:
+                        typeof parsed.meta.latencyMs === 'number'
+                          ? parsed.meta.latencyMs
+                          : Date.now() - chatRequestStartMs,
+                      finishReason: parsed.meta.finishReason,
+                      inputTokens: parsed.meta.tokenUsage?.inputTokens,
+                      outputTokens: parsed.meta.tokenUsage?.outputTokens,
+                      temperature: effectiveTemperature,
+                      maxTokens: effectiveMaxTokens,
+                      streaming: true,
+                      timestamp: Date.now(),
+                    });
+                  }
+                  if (!recordedChatTelemetry && !parsed.error) {
                     recordedChatTelemetry = true;
                     const measuredLatencyMs =
                       typeof parsed.meta.latencyMs === 'number'
@@ -2932,6 +3332,8 @@ export default function App() {
                                   citations: finalCitations,
                                   followUpSuggestions: finalFollowUps,
                                   tokenUsage: finalTokenUsage,
+                                  errorDetail: finalErrorDetail,
+                                  debugMeta: finalDebugMeta,
                                 }
                               : m
                           ),
@@ -2947,17 +3349,58 @@ export default function App() {
         }
       } else {
         const data = await response.json();
-        finalAssistantText = cleanAssistantResponse(
-          data.text || 'Yanıt oluşturuldu.',
-          true
-        );
+        if (data?.error || !data?.text) {
+          requestSucceeded = false;
+          finalAssistantText = sanitizeLuxoBrand(
+            String(data?.error || 'Model boş yanıt döndürdü.')
+          );
+          finalErrorDetail = data?.technicalDetail || {
+            httpStatus: data?.statusCode || response.status || 502,
+            provider: data?.provider || getModelById(routedModelId)?.provider || 'server',
+            model: routedModelId,
+            requestId: data?.requestId,
+            rawError: String(data?.error || 'Empty response'),
+          };
+          setLastDebugInfo({
+            requestId: finalErrorDetail?.requestId || createClientId('req'),
+            provider: finalErrorDetail.provider,
+            model: routedModelId,
+            resolvedModel: data?.resolvedModel,
+            statusCode: finalErrorDetail.httpStatus,
+            latencyMs: data?.latencyMs || Date.now() - chatRequestStartMs,
+            temperature: effectiveTemperature,
+            maxTokens: effectiveMaxTokens,
+            streaming: false,
+            error: finalAssistantText,
+            rawError: finalErrorDetail.rawError,
+            timestamp: Date.now(),
+          });
+        } else {
+          finalAssistantText = sanitizeLuxoBrand(String(data.text));
+          setLastDebugInfo({
+            requestId: data.requestId || createClientId('req'),
+            provider:
+              data.provider || getModelById(routedModelId)?.provider || 'server',
+            model: routedModelId,
+            resolvedModel: data.resolvedModel,
+            statusCode: response.status,
+            latencyMs: data.latencyMs || Date.now() - chatRequestStartMs,
+            finishReason: data.finishReason,
+            inputTokens: data.tokenUsage?.inputTokens,
+            outputTokens: data.tokenUsage?.outputTokens,
+            temperature: effectiveTemperature,
+            maxTokens: effectiveMaxTokens,
+            streaming: false,
+            timestamp: Date.now(),
+          });
+        }
         finalThinkingSteps = data.thinkingSteps;
         finalCitations = data.citations;
         finalFollowUps = data.followUpSuggestions;
         if (data.tokenUsage) {
           finalTokenUsage = data.tokenUsage as TokenUsageMetadata;
         }
-        if (!recordedChatTelemetry) {
+        if (!recordedChatTelemetry && requestSucceeded) {
           recordedChatTelemetry = true;
           const measuredLatencyMs =
             typeof data.latencyMs === 'number'
@@ -2986,6 +3429,7 @@ export default function App() {
                           citations: finalCitations,
                           followUpSuggestions: finalFollowUps,
                           tokenUsage: finalTokenUsage,
+                          errorDetail: finalErrorDetail,
                         }
                       : m
                   ),
@@ -2998,6 +3442,7 @@ export default function App() {
       const isAbort =
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && err.name === 'AbortError');
+      requestSucceeded = false;
       if (isAbort) {
         if (!finalAssistantText.trim()) {
           finalAssistantText = 'Yanıt üretimi kullanıcı tarafından durduruldu.';
@@ -3008,6 +3453,25 @@ export default function App() {
             ? `Model API bağlantısında sorun oluştu: ${err.message}`
             : 'Model API sunucusuna ulaşılamadı. Lütfen tekrar deneyin.';
         finalAssistantText = msg;
+        finalErrorDetail = {
+          httpStatus: 503,
+          provider: getModelById(routedModelId)?.provider || 'server',
+          model: routedModelId,
+          rawError: err instanceof Error ? err.message : msg,
+        };
+        setLastDebugInfo({
+          requestId: createClientId('req'),
+          provider: finalErrorDetail.provider,
+          model: routedModelId,
+          statusCode: 503,
+          latencyMs: Date.now() - chatRequestStartMs,
+          temperature: effectiveTemperature,
+          maxTokens: effectiveMaxTokens,
+          streaming: true,
+          error: msg,
+          rawError: finalErrorDetail.rawError,
+          timestamp: Date.now(),
+        });
       }
       setChats((prev) =>
         prev.map((c) =>
@@ -3015,7 +3479,13 @@ export default function App() {
             ? {
                 ...c,
                 messages: c.messages.map((m) =>
-                  m.id === aiMsgId ? { ...m, content: finalAssistantText } : m
+                  m.id === aiMsgId
+                    ? {
+                        ...m,
+                        content: finalAssistantText,
+                        errorDetail: finalErrorDetail,
+                      }
+                    : m
                 ),
               }
             : c
@@ -3025,14 +3495,23 @@ export default function App() {
       if (chatAbortControllerRef.current === abortController) {
         chatAbortControllerRef.current = null;
       }
-      if (requestSucceeded && finalAssistantText.trim()) {
+      if (requestSucceeded && !finalAssistantText.trim()) {
+        requestSucceeded = false;
         finalAssistantText =
-          user.autoVerifyOutputs !== false
-            ? verifyAndRepairModelOutput(finalAssistantText, {
-                allowLong: true,
-                autoVerify: true,
-              })
-            : cleanAssistantResponse(finalAssistantText, true);
+          'Model boş yanıt döndürdü. Lütfen tekrar deneyin veya başka bir model seçin.';
+        finalErrorDetail = {
+          httpStatus: 502,
+          provider: getModelById(routedModelId)?.provider || 'server',
+          model: routedModelId,
+          requestId: finalDebugMeta?.requestId,
+          rawError: 'Empty response received from model stream',
+        };
+      }
+      if (requestSucceeded && finalAssistantText.trim()) {
+        const cleaned = finalAssistantText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        const fenceCount = (cleaned.match(/```/g) || []).length;
+        finalAssistantText =
+          fenceCount % 2 === 1 ? `${cleaned}\n\`\`\`` : cleaned;
       }
       if (finalTokenUsage) {
         setDailyTokenUsage((prev) =>
@@ -3055,6 +3534,8 @@ export default function App() {
                         ...m,
                         content: finalAssistantText,
                         ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
+                        ...(finalErrorDetail ? { errorDetail: finalErrorDetail } : {}),
+                        ...(finalDebugMeta ? { debugMeta: finalDebugMeta } : {}),
                       }
                     : m
                 ),
@@ -3073,6 +3554,8 @@ export default function App() {
         citations: finalCitations,
         followUpSuggestions: finalFollowUps,
         tokenUsage: finalTokenUsage,
+        errorDetail: finalErrorDetail,
+        debugMeta: finalDebugMeta,
       });
       if (!user.isGuest && targetChatId) {
         const completedThread: ChatThread = {
@@ -3089,7 +3572,12 @@ export default function App() {
               content: finalAssistantText,
               timestamp: Date.now(),
               modelId: routedModelId,
+              ...(finalThinkingSteps ? { thinkingSteps: finalThinkingSteps } : {}),
+              ...(finalCitations ? { citations: finalCitations } : {}),
+              ...(finalFollowUps ? { followUpSuggestions: finalFollowUps } : {}),
               ...(finalTokenUsage ? { tokenUsage: finalTokenUsage } : {}),
+              ...(finalErrorDetail ? { errorDetail: finalErrorDetail } : {}),
+              ...(finalDebugMeta ? { debugMeta: finalDebugMeta } : {}),
             },
           ],
         };
@@ -3401,6 +3889,9 @@ export default function App() {
               }
               try {
                 const parsed = JSON.parse(payload);
+                if (parsed.error) {
+                  paneText = sanitizeLuxoBrand(String(parsed.error));
+                }
                 if (parsed.meta) {
                   paneThinking = parsed.meta.thinkingSteps;
                   paneCitations = parsed.meta.citations;
@@ -3428,7 +3919,9 @@ export default function App() {
           }
         } else {
           const data = await res.json();
-          paneText = sanitizeLuxoBrand(data.text || 'Yanıt oluşturuldu.');
+          paneText = sanitizeLuxoBrand(
+            data?.text || data?.error || 'Model boş yanıt döndürdü.'
+          );
           paneThinking = data.thinkingSteps;
           paneCitations = data.citations;
           if (data.tokenUsage) {
@@ -3496,14 +3989,14 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="w-full h-screen overflow-hidden flex flex-col bg-[#f8fafc] dark:bg-[#0b0d14] text-slate-900 dark:text-slate-100">
+    <div className="w-full h-screen overflow-hidden flex flex-col bg-[#faf9f5] dark:bg-[#1b1a18] text-[#1b1a18] dark:text-[#f3f2ee]">
       {sharedIncoming && (
         <div className="px-4 py-2.5 bg-indigo-600/10 dark:bg-indigo-500/15 border-b border-indigo-500/25 flex items-center justify-between gap-3 shrink-0 z-30">
           <div className="flex items-center gap-2.5 min-w-0">
             <Share2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
             <div className="min-w-0 text-xs">
               <span className="font-bold text-indigo-700 dark:text-indigo-300">
-                {sharedIncoming.badge || 'PAYLAŞILAN LUXO AI İÇERİĞİ'}:{' '}
+                {sharedIncoming.badge || 'PAYLAŞILAN THEO AI İÇERİĞİ'}:{' '}
               </span>
               <span className="font-semibold text-neutral-900 dark:text-white">
                 {sharedIncoming.title}
@@ -3628,7 +4121,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Sosyal Medya Kart Önizlemesi"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs select-none"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3736,7 +4229,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="QR Kod ile Paylaş"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -3788,95 +4281,137 @@ export default function App() {
         </div>
       )}
       <div className="w-full flex-1 flex flex-row relative overflow-hidden transition-all min-h-0">
-        {currentView !== 'welcome' && (
-          <SidebarDrawer
-            isOpen={isSidebarOpen}
-            isDesktopOpen={isDesktopSidebarOpen}
-            onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
-            onClose={() => setIsSidebarOpen(false)}
-            currentView={currentView}
-            providerStatus={providerStatus}
-            chats={chats}
-            activeChatId={activeChatId}
-            onSelectChat={(id) => {
-              setActiveChatId(id);
-              setCurrentView('chat');
-            }}
-            onNewChat={handleCreateNewChat}
-            onDeleteChat={handleDeleteChat}
-            onOpenHome={() => setCurrentView('home')}
-            onOpenModels={() => setCurrentView('models')}
-            onOpenArena={() => setCurrentView('arena')}
-            onOpenAssistants={() => setCurrentView('assistants')}
-            onOpenKnowledge={() => setCurrentView('knowledge')}
-            onOpenPrompts={() => setCurrentView('prompts')}
-            onOpenWorkflows={() => setCurrentView('workflows')}
-            onOpenAdmin={() => setCurrentView('admin')}
-            isAdminUser={isAdminUser}
-            zeroCostEnabled={zeroCostPolicy.enabled}
-            connectedProviderCount={connectedProviderCount}
-            onOpenImages={() => setCurrentView('images')}
-            onOpenDashboard={() => handleOpenDashboard('overview')}
-            onOpenVoiceCommands={() => setIsVoiceCommandModalOpen(true)}
-            onSignOut={handleSignOut}
-            onOpenEvolution={() => setCurrentView('evolution')}
-            onOpenHub={() => {
-              setHubInitialTab(undefined);
-              setCurrentView('hub');
-            }}
-            onOpenContentStudio={() => {
-              setHubInitialTab('content-studio');
-              setCurrentView('hub');
-            }}
-            onOpenSocial={() => setCurrentView('social')}
-            onOpenGmail={() => setIsGmailModalOpen(true)}
-            onOpenLibrary={() => setCurrentView('library')}
-            onOpenProjects={() => setCurrentView('projects')}
-            onOpenStudio={() => setCurrentView('studio')}
-            onOpenSettings={(sub) => {
-              setSettingsSubModal(sub || null);
-              setCurrentView('settings');
-            }}
-            onOpenKeyboardShortcuts={() => setIsKeyboardShortcutsOpen(true)}
-            onOpenFeedback={() => setIsFeedbackModalOpen(true)}
-            unreadNotificationCount={unreadNotificationCount}
-            onOpenNotifications={() => setIsNotificationsOpen(true)}
-            onSelectModel={setActiveModelId}
-            onOpenAuthModal={() => setIsAuthModalOpen(true)}
-            routines={routines}
-            onToggleRoutine={(id) =>
-              setRoutines((prev) =>
-                prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r))
-              )
-            }
-            onAddRoutine={(newR) =>
-              setRoutines((prev) => [
-                { ...newR, id: `routine-${Date.now()}` },
-                ...prev,
-              ])
-            }
-            onRunRoutineNow={(routine) => {
-              setActiveModelId(routine.modelId);
-              setCurrentView('chat');
-              handleSendMessage(routine.prompt);
-            }}
-            user={user}
-            isDarkTheme={Boolean(isDarkTheme)}
-            onToggleTheme={() =>
-              handleUpdateUser({ theme: isDarkTheme ? 'light' : 'dark' })
-            }
-          />
-        )}
+        <SidebarDrawer
+          isOpen={isSidebarOpen}
+          isDesktopOpen={currentView === 'welcome' ? false : isDesktopSidebarOpen}
+          onToggleDesktop={() => setIsDesktopSidebarOpen((prev) => !prev)}
+          onClose={() => setIsSidebarOpen(false)}
+          currentView={currentView}
+          providerStatus={providerStatus}
+          chats={chats}
+          activeChatId={activeChatId}
+          onSelectChat={(id) => {
+            setActiveChatId(id);
+            setCurrentView('chat');
+          }}
+          onNewChat={handleCreateNewChat}
+          onDeleteChat={handleDeleteChat}
+          onOpenHome={() => setCurrentView('home')}
+          onOpenModels={() => setCurrentView('models')}
+          onOpenArena={() => setCurrentView('arena')}
+          onOpenAssistants={() => setCurrentView('assistants')}
+          onOpenKnowledge={() => setCurrentView('knowledge')}
+          onOpenPrompts={() => setCurrentView('prompts')}
+          onOpenWorkflows={() => setCurrentView('workflows')}
+          onOpenAdmin={() => setCurrentView('admin')}
+          isAdminUser={isAdminUser}
+          zeroCostEnabled={zeroCostPolicy.enabled}
+          connectedProviderCount={connectedProviderCount}
+          onOpenImages={() => setCurrentView('images')}
+          onOpenDashboard={() => handleOpenDashboard('overview')}
+          onOpenVoiceCommands={() => setIsVoiceCommandModalOpen(true)}
+          onSignOut={handleSignOut}
+          onOpenEvolution={() => setCurrentView('evolution')}
+          onOpenHub={() => {
+            setHubInitialTab(undefined);
+            setCurrentView('hub');
+          }}
+          onOpenContentStudio={() => {
+            setHubInitialTab('content-studio');
+            setCurrentView('hub');
+          }}
+          onOpenSocial={() => setCurrentView('social')}
+          onOpenGmail={() => setIsGmailModalOpen(true)}
+          onOpenLibrary={() => setCurrentView('library')}
+          onOpenProjects={() => setCurrentView('projects')}
+          onOpenStudio={() => setCurrentView('studio')}
+          onOpenSettings={(sub) => {
+            setSettingsSubModal(sub || null);
+            setCurrentView('settings');
+          }}
+          onOpenAccountModal={() => setIsAccountModalOpen(true)}
+          onOpenSettingsSheet={() => {
+            setSettingsSheetTab('general');
+            setIsSettingsSheetOpen(true);
+          }}
+          onOpenKeyboardShortcuts={() => setIsKeyboardShortcutsOpen(true)}
+          onOpenFeedback={() => setIsFeedbackModalOpen(true)}
+          unreadNotificationCount={unreadNotificationCount}
+          onOpenNotifications={() => setIsNotificationsOpen(true)}
+          onSelectModel={setActiveModelId}
+          onOpenAuthModal={() => setIsAuthModalOpen(true)}
+          routines={routines}
+          onToggleRoutine={(id) =>
+            setRoutines((prev) =>
+              prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r))
+            )
+          }
+          onAddRoutine={(newR) =>
+            setRoutines((prev) => [
+              { ...newR, id: `routine-${Date.now()}` },
+              ...prev,
+            ])
+          }
+          onRunRoutineNow={(routine) => {
+            setActiveModelId(routine.modelId);
+            setCurrentView('chat');
+            handleSendMessage(routine.prompt);
+          }}
+          hasMoreChats={hasMoreChats}
+          isLoadingMoreChats={isLoadingMoreChats}
+          onLoadMoreChats={handleLoadMoreChats}
+          user={user}
+          isDarkTheme={Boolean(isDarkTheme)}
+          onToggleTheme={() =>
+            handleUpdateUser({ theme: isDarkTheme ? 'light' : 'dark' })
+          }
+        />
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 relative overflow-hidden">
-          {currentView === 'welcome' && (
-            <WelcomeView
-              onGoogleSignIn={handleFirebaseGoogleSignIn}
-              onOpenAuthModal={() => setIsAuthModalOpen(true)}
-              onOpenUpgradeModal={() => setIsUpgradeModalOpen(true)}
-              onSkipToGuest={handleSkipToGuest}
-            />
-          )}
+          <AnimatePresence mode="wait">
+            {currentView === 'welcome' && (
+              <motion.div
+                key="welcome-gate"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                className="flex-1 min-h-0 flex flex-col"
+              >
+                <WelcomeView
+                  onGoogleSignIn={handleFirebaseGoogleSignIn}
+                  onOpenAuthModal={() => setIsAuthModalOpen(true)}
+                  onOpenUpgradeModal={() => setIsUpgradeModalOpen(true)}
+                  onSkipToGuest={handleSkipToGuest}
+                  onOpenSidebar={() => setIsSidebarOpen(true)}
+                  onOpenConnectors={() => {
+                    setSettingsSheetTab('connectors');
+                    setIsSettingsSheetOpen(true);
+                  }}
+                  onStartWithPrompt={(promptText) => {
+                    handleSkipToGuest();
+                    setCurrentView('chat');
+                    void handleSendMessage(promptText, undefined, {
+                      forceNewChat: true,
+                    });
+                  }}
+                  activeModelId={activeModelId}
+                  onSelectModel={setActiveModelId}
+                  catalogModels={catalogModels}
+                  providerStatus={providerStatus}
+                  providerEnvMap={providerEnvMap}
+                  onTestModel={handleTestModel}
+                  onValidateModels={handleValidateModels}
+                  zeroCostEnabled={zeroCostPolicy.enabled}
+                  user={user}
+                  tokenOverrides={tokenOverrides}
+                  dailyTokenUsage={dailyTokenUsage}
+                  favoriteModelIds={favoriteModelIds}
+                  recentModelIds={recentModelIds}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {currentView === 'chat' && (
             <ChatWorkspace
@@ -3884,9 +4419,10 @@ export default function App() {
                 setSettingsSubModal('all_models');
                 setCurrentView('settings');
               }}
-              showExtendedCatalog={isCatalogUnlocked && showExtendedModelsInChat}
+              showExtendedCatalog={false}
               isCatalogUnlocked={isCatalogUnlocked}
               providerStatus={providerStatus}
+              providerEnvMap={providerEnvMap}
               providersLoaded={providersLoaded}
               catalogModels={catalogModels}
               zeroCostEnabled={zeroCostPolicy.enabled}
@@ -3899,6 +4435,19 @@ export default function App() {
               onOpenProviderSettings={() => {
                 setSettingsSubModal('ai_tuning');
                 setCurrentView('settings');
+              }}
+              onOpenFullSettings={() => {
+                setSettingsSubModal(null);
+                setCurrentView('settings');
+              }}
+              onOpenConnectors={() => {
+                setSettingsSheetTab('connectors');
+                setIsSettingsSheetOpen(true);
+              }}
+              onOpenProjects={() => setCurrentView('projects')}
+              onOpenSettingsSheet={(tab) => {
+                setSettingsSheetTab(tab || 'general');
+                setIsSettingsSheetOpen(true);
               }}
               currentChat={activeChat}
               activeModelId={activeModelId}
@@ -3916,6 +4465,10 @@ export default function App() {
               onToggleRightPanel={() => setIsRightPanelOpen((prev) => !prev)}
               isRightPanelOpen={isRightPanelOpen}
               activeAssistant={activeAssistant}
+              lastDebugInfo={lastDebugInfo}
+              onUpdateUser={handleUpdateUser}
+              onTestModel={handleTestModel}
+              onValidateModels={handleValidateModels}
               onCompareMessage={(text, mA, mB, file, opts) =>
                 handleCompareMessage(text, mA, mB, file, opts)
               }
@@ -3940,7 +4493,9 @@ export default function App() {
                         'regenerated'
                       );
                     }
-                    handleSendMessage(lastUser.content);
+                    void handleSendMessage(lastUser.content, undefined, {
+                      truncateBeforeMessageId: lastUser.id,
+                    });
                   }
                 }
               }}
@@ -4104,6 +4659,8 @@ export default function App() {
               providers={platformProviders}
               zeroCostEnabled={zeroCostPolicy.enabled}
               favoriteModelIds={favoriteModelIds}
+              freeLlmStatus={freeLlmStatus || undefined}
+              onSyncFreeLlm={handleSyncFreeLlm}
               onToggleFavorite={handleToggleFavoriteModel}
               onLaunchChat={(modelId) => {
                 setActiveModelId(modelId);
@@ -4117,7 +4674,7 @@ export default function App() {
                       m.id !== modelId &&
                       m.executable &&
                       (!zeroCostPolicy.enabled || m.zeroCostAllowed)
-                  )?.id || 'gemini-2.5-flash';
+                  )?.id || DEFAULT_WORKING_MODEL_ID;
                 setArenaInitialModels([modelId, partner]);
                 setCurrentView('arena');
               }}
@@ -4332,6 +4889,7 @@ export default function App() {
               onBack={() => setCurrentView('chat')}
               initialCode={studioInitialCode}
               initialLang={studioInitialLang}
+              catalogModels={catalogModels}
               onSendCodeToChat={(promptText) => {
                 setCurrentView('chat');
                 handleSendMessage(promptText);
@@ -4349,6 +4907,7 @@ export default function App() {
             <ImagesStudioView
               onBack={() => setCurrentView('chat')}
               visuals={visuals}
+              catalogModels={catalogModels}
               onCreateVisual={(vis) => setVisuals((prev) => [vis, ...prev])}
               onDeleteVisual={(id) =>
                 setVisuals((prev) => prev.filter((v) => v.id !== id))
@@ -4532,7 +5091,12 @@ export default function App() {
               onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
               onOpenAuthModal={() => setIsAuthModalOpen(true)}
               onSignOut={handleSignOut}
-              onClearAllChats={() => setChats([])}
+              onClearAllChats={() => {
+                void batchDeleteUserChatsInFirestore().catch(() => {});
+                setChats([]);
+                setChatCursor(null);
+                setHasMoreChats(false);
+              }}
               unreadNotificationCount={unreadNotificationCount}
               onOpenNotifications={() => setIsNotificationsOpen(true)}
               onOpenGmail={() => setIsGmailModalOpen(true)}
@@ -4560,34 +5124,6 @@ export default function App() {
             />
           )}
         </React.Suspense>
-
-        {/* Quick-Access Floating Feedback Button (Scoped to clean Chat view so it never overlaps studio/settings headers or modals) */}
-        {currentView === 'chat' &&
-          !isSidebarOpen &&
-          !isRightPanelOpen &&
-          !isCollabPanelOpen &&
-          !isUpgradeModalOpen &&
-          !isFeedbackModalOpen &&
-          !isAuthModalOpen &&
-          !isVoiceModalOpen &&
-          !isVoiceCommandModalOpen &&
-          !isCommandPaletteOpen &&
-          !isKeyboardShortcutsOpen &&
-          !isNotificationsOpen && (
-            <button
-              type="button"
-              data-testid="quick-access-feedback-btn"
-              onClick={() => setIsFeedbackModalOpen(true)}
-              className="hidden lg:flex fixed bottom-5 right-5 z-30 p-3 rounded-full bg-neutral-900/90 dark:bg-white/90 hover:bg-neutral-900 dark:hover:bg-white text-white dark:text-neutral-900 shadow-lg hover:shadow-xl transition-all duration-200 active:scale-95 cursor-pointer items-center gap-2 group backdrop-blur-xs border border-neutral-700/30 dark:border-neutral-200/40"
-              aria-label="Geri Bildirim & Hata Bildir"
-              title="Geri Bildirim & Hata Bildir / Özellik Öner"
-            >
-              <MessageSquarePlus className="w-5 h-5 shrink-0" />
-              <span className="max-w-0 overflow-hidden whitespace-nowrap text-xs font-semibold group-hover:max-w-xs transition-all duration-300 ease-out">
-                Geri Bildirim
-              </span>
-            </button>
-          )}
         </div>
 
         {(currentView === 'home' || currentView === 'chat') && (
@@ -4630,7 +5166,7 @@ export default function App() {
                     m.id !== activeModelId &&
                     m.executable &&
                     (!zeroCostPolicy.enabled || m.zeroCostAllowed)
-                )?.id || 'gemini-2.5-flash',
+                )?.id || DEFAULT_WORKING_MODEL_ID,
               ]);
               setCurrentView('arena');
             }}
@@ -4717,6 +5253,63 @@ export default function App() {
             />
           )}
 
+          {isAccountModalOpen && (
+            <AccountModal
+              isOpen={isAccountModalOpen}
+              onClose={() => setIsAccountModalOpen(false)}
+              user={user}
+              onUpdateUser={handleUpdateUser}
+              onSignOut={() => {
+                setIsAccountModalOpen(false);
+                void handleSignOut();
+              }}
+              onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onOpenSettingsSheet={() => {
+                setIsAccountModalOpen(false);
+                setSettingsSheetTab('general');
+                setIsSettingsSheetOpen(true);
+              }}
+            />
+          )}
+
+          {isSettingsSheetOpen && (
+            <SettingsSheetModal
+              isOpen={isSettingsSheetOpen}
+              onClose={() => setIsSettingsSheetOpen(false)}
+              initialTab={settingsSheetTab}
+              user={user}
+              onUpdateUser={handleUpdateUser}
+              onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onOpenAccountModal={() => setIsAccountModalOpen(true)}
+              onOpenAdvancedSettings={(sub) => {
+                setSettingsSubModal(sub || null);
+                setCurrentView('settings');
+              }}
+              onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
+              onOpenNotifications={() => setIsNotificationsOpen(true)}
+              onOpenGmail={() => setIsGmailModalOpen(true)}
+              notificationPrefs={notificationPrefs}
+              onUpdateNotificationPrefs={(partial) =>
+                setNotificationPrefs((prev) =>
+                  normalizeNotificationPreferences({ ...prev, ...partial })
+                )
+              }
+              plugins={plugins}
+              onTogglePlugin={(id) =>
+                setPlugins((prev) =>
+                  prev.map((p) =>
+                    p.id === id ? { ...p, enabled: !p.enabled } : p
+                  )
+                )
+              }
+              connectedProviderCount={connectedProviderCount}
+              activeCatalogCount={
+                catalogModels.filter((m) => m.executable && m.enabled !== false)
+                  .length
+              }
+            />
+          )}
+
           {isVoiceModalOpen && (
             <VoiceModal
               isOpen={isVoiceModalOpen}
@@ -4748,10 +5341,18 @@ export default function App() {
                   const data = await res.json();
                   return cleanAssistantResponse(
                     data.text ||
-                      `Luxo AI (${LUXO_MODELS[activeModelId].name}) yanıtınızı hazırladı.`
+                      `Theo AI (${
+                        LUXO_MODELS[activeModelId]?.name ||
+                        catalogModels.find((m) => m.id === activeModelId)?.name ||
+                        activeModelId
+                      }) yanıtınızı hazırladı.`
                   );
                 } catch {
-                  return `Luxo AI (${LUXO_MODELS[activeModelId].name}) sizi dinliyor ve yanıtınızı sohbete ekledi.`;
+                  return `Theo AI (${
+                    LUXO_MODELS[activeModelId]?.name ||
+                    catalogModels.find((m) => m.id === activeModelId)?.name ||
+                    activeModelId
+                  }) sizi dinliyor ve yanıtınızı sohbete ekledi.`;
                 }
               }}
             />

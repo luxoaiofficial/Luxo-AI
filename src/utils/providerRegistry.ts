@@ -4,13 +4,14 @@ import type {
   ModelPricingTierStatus,
   PlatformProviderConfig,
   ProviderConnectionStatusMap,
-} from '../types/luxo';
-import { resolveLogoForEntity } from './logoRegistry';
+} from '../types/luxo.ts';
+import { resolveLogoForEntity } from './logoRegistry.ts';
 import {
   DEFAULT_ZERO_COST_POLICY,
   evaluateZeroCostAccess,
   type ZeroCostPolicyState,
-} from './zeroCostPolicy';
+} from './zeroCostPolicy.ts';
+import { getModelTokenSpec } from './tokenLimitsEngine.ts';
 
 export const BUILTIN_PROVIDERS: Omit<PlatformProviderConfig, 'connected'>[] = [
   {
@@ -46,6 +47,41 @@ export const BUILTIN_PROVIDERS: Omit<PlatformProviderConfig, 'connected'>[] = [
     isBuiltin: true,
     enabled: true,
     notes: 'Unified gateway with verified :free models and multi-provider routing.',
+  },
+  {
+    id: 'freellm',
+    name: 'FreeLLM API',
+    shortLabel: 'FreeLLM',
+    adapter: 'openai-compatible',
+    baseUrl: '',
+    secretEnvName: 'FREELLM_API_KEY',
+    secondaryEnvName: 'FREELLM_BASE_URL',
+    logoKey: 'freellm',
+    accentColor: '#0d9488',
+    supportsStreaming: true,
+    supportsVision: true,
+    supportsDiscovery: true,
+    isBuiltin: true,
+    enabled: true,
+    notes: 'OpenAI-compatible FreeLLM gateway with automatic /v1/models catalog sync.',
+  },
+  {
+    id: 'unorouter',
+    name: 'UnoRouter',
+    shortLabel: 'UnoRouter',
+    adapter: 'openai-compatible',
+    baseUrl: 'https://api.unorouter.ai/v1',
+    secretEnvName: 'UNOROUTER_API_KEY',
+    secondaryEnvName: 'UNOROUTER_BASE_URL',
+    modelsEndpoint: 'https://api.unorouter.ai/v1/models',
+    logoKey: 'unorouter',
+    accentColor: '#228b3b',
+    supportsStreaming: true,
+    supportsVision: true,
+    supportsDiscovery: true,
+    isBuiltin: true,
+    enabled: true,
+    notes: 'Live-verified multi-model UnoRouter OpenAI-compatible gateway.',
   },
   {
     id: 'groq',
@@ -720,6 +756,7 @@ export function buildUnifiedCatalog(params: {
       requestsToday: params.requestsToday,
     });
 
+    const tokenSpec = getModelTokenSpec(model.id);
     entries.set(model.id, {
       id: model.id,
       name: model.name,
@@ -736,7 +773,7 @@ export function buildUnifiedCatalog(params: {
       pricingNote: pricing.pricingNote,
       contextLength: model.maxInputTokens || 128000,
       maxOutputTokens: model.maxOutputTokens || 8192,
-      capabilities: model.capabilities || [],
+      capabilities: Array.isArray(model.capabilities) && model.capabilities.length > 0 ? model.capabilities : ['Text'],
       description: model.description || model.tagline,
       logoPath: model.logoUrl || logoEntry.logoPath,
       accentColor: model.accentColor || logoEntry.accentColor,
@@ -747,6 +784,9 @@ export function buildUnifiedCatalog(params: {
       zeroCostAllowed: zc.allowed,
       zeroCostReason: zc.allowed ? undefined : zc.message,
       addedAt: 1738000000000,
+      ...(tokenSpec.openRouterModelId
+        ? { openRouterModelId: tokenSpec.openRouterModelId }
+        : {}),
     });
   }
 

@@ -18,7 +18,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'luxoaiofficial@gmail.com' ||
+        request.auth.token.email == 'theoaiofficial@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -639,6 +639,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(userId)
         && userId == request.auth.uid
+        && resource != null
         && (!('uid' in existing()) || existing().uid == request.auth.uid);
 
       // 2. User Chats Subcollection (/users/{userId}/chats/{chatId})
@@ -648,7 +649,6 @@ service cloud.firestore {
           && isValidId(chatId)
           && userId == request.auth.uid
           && (resource == null || !('ownerId' in existing()) || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -722,8 +722,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(chatId)
           && userId == request.auth.uid
+          && resource != null
           && (!('ownerId' in existing()) || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -734,7 +734,6 @@ service cloud.firestore {
           && isValidId(favoriteId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -758,8 +757,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(favoriteId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -770,7 +769,6 @@ service cloud.firestore {
           && isValidId(peerId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -807,8 +805,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(peerId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -819,7 +817,6 @@ service cloud.firestore {
           && isValidId(itemId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -864,8 +861,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(itemId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -876,7 +873,6 @@ service cloud.firestore {
           && isValidId(projectId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -913,8 +909,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(projectId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -925,7 +921,6 @@ service cloud.firestore {
           && isValidId(docId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -950,8 +945,8 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(docId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
 
@@ -962,7 +957,6 @@ service cloud.firestore {
           && isValidId(arenaId)
           && userId == request.auth.uid
           && (resource == null || existing().ownerId == request.auth.uid)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
 
         allow list: if isSignedIn()
@@ -999,20 +993,22 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(arenaId)
           && userId == request.auth.uid
+          && resource != null
           && existing().ownerId == request.auth.uid
-          && exists(/databases/$(database)/documents/users/$(userId))
           && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
       }
     }
 
-    // 5. Public Social Profiles Collection (/publicProfiles/{userId}) - Split Collection (Zero PII)
+    // 5. User Social Profiles Collection (/publicProfiles/{userId}) - Owner-Only Read/Write (Zero PII)
     match /publicProfiles/{userId} {
       allow get: if isSignedIn()
         && isValidId(userId)
-        && (resource == null || existing().visibility == 'public');
+        && userId == request.auth.uid
+        && (resource == null || existing().uid == request.auth.uid);
 
       allow list: if isSignedIn()
-        && resource.data.visibility == 'public';
+        && userId == request.auth.uid
+        && resource.data.uid == request.auth.uid;
 
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -1046,14 +1042,14 @@ service cloud.firestore {
         && existing().uid == request.auth.uid;
     }
 
-    // 6. Platform Calendar Events Collection (/events/{eventId}) - Admin Write Only
+    // 6. Platform Calendar Events Collection (/events/{eventId}) - Owner / Admin Read & Admin Write
     match /events/{eventId} {
       allow get: if isSignedIn()
         && isValidId(eventId)
-        && (resource == null || existing().status == 'published' || isAdmin());
+        && (isAdmin() || (resource != null && existing().createdBy == request.auth.uid));
 
       allow list: if isSignedIn()
-        && resource.data.status == 'published';
+        && (isAdmin() || resource.data.createdBy == request.auth.uid);
 
       allow create: if isAdmin()
         && isValidId(eventId)
@@ -1097,14 +1093,14 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(eventId);
     }
 
-    // 7. Platform Announcements Collection (/announcements/{announcementId}) - Admin Write Only
+    // 7. Platform Announcements Collection (/announcements/{announcementId}) - Owner / Admin Read & Admin Write
     match /announcements/{announcementId} {
       allow get: if isSignedIn()
         && isValidId(announcementId)
-        && (resource == null || existing().status == 'published' || isAdmin());
+        && (isAdmin() || (resource != null && existing().createdBy == request.auth.uid));
 
       allow list: if isSignedIn()
-        && resource.data.status == 'published';
+        && (isAdmin() || resource.data.createdBy == request.auth.uid);
 
       allow create: if isAdmin()
         && isValidId(announcementId)
@@ -1164,21 +1160,18 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(roomId)
         && isValidPrivateChatRoom(incoming())
+        && existing().ownerId == request.auth.uid
         && request.auth.uid in existing().memberIds
         && incoming().roomId == existing().roomId
         && incoming().ownerId == existing().ownerId
         && incoming().roomType == existing().roomType
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          (existing().ownerId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'topic', 'memberIds', 'updatedAt']))
-          ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']))
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'topic', 'memberIds', 'updatedAt']);
 
       allow delete: if isVerifiedUser()
         && isValidId(roomId)
+        && resource != null
         && existing().ownerId == request.auth.uid;
 
       // 9. Private Room Messages Subcollection (/privateRooms/{roomId}/messages/{messageId})
@@ -1186,8 +1179,8 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(roomId)
           && isValidId(messageId)
-          && (resource == null || request.auth.uid in existing().visibleToUids)
-          && exists(/databases/$(database)/documents/privateRooms/$(roomId))
+          && resource != null
+          && request.auth.uid in existing().visibleToUids
           && request.auth.uid in get(/databases/$(database)/documents/privateRooms/$(roomId)).data.memberIds;
 
         allow list: if isSignedIn()
@@ -1212,6 +1205,7 @@ service cloud.firestore {
     match /feedback/{feedbackId} {
       allow get: if isSignedIn()
         && isValidId(feedbackId)
+        && resource != null
         && existing().authorId == request.auth.uid;
 
       allow list: if isSignedIn()

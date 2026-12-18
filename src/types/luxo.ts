@@ -208,6 +208,8 @@ export type AiProviderId =
   | 'sambanova'
   | 'cohere'
   | 'huggingface'
+  | 'freellm'
+  | 'unorouter'
   | 'global'
   | 'media'
   | 'luxo'
@@ -230,6 +232,8 @@ export interface ProviderConnectionStatusMap {
   sambanova?: boolean;
   cohere?: boolean;
   huggingface?: boolean;
+  freellm?: boolean;
+  unorouter?: boolean;
   [customProviderId: string]: boolean | undefined;
 }
 
@@ -306,6 +310,8 @@ export interface LuxoVoiceOption {
 export interface LuxoUser {
   id: string;
   name: string;
+  email?: string;
+  newsletterOptIn?: boolean;
   avatarText: string;
   avatarUrl?: string;
   isGuest: boolean;
@@ -331,6 +337,7 @@ export interface LuxoUser {
   reasoningLevel?: 'fast' | 'balanced' | 'deep';
   showThinkingSteps?: boolean;
   temperature?: number;
+  maxTokens?: number;
   compactLayout?: boolean;
   streamSpeed?: 'normal' | 'turbo' | 'instant';
   responseConciseness?: 'concise' | 'balanced' | 'detailed';
@@ -363,6 +370,33 @@ export interface ComparisonModelResponse {
   isStreaming?: boolean;
 }
 
+export interface TechnicalErrorDetailClient {
+  requestId?: string;
+  httpStatus: number;
+  provider: string;
+  model: string;
+  rawError: string;
+  userMessage?: string;
+}
+
+export interface LastRequestDebugInfo {
+  requestId: string;
+  provider: string;
+  model: string;
+  resolvedModel?: string;
+  statusCode: number;
+  latencyMs?: number;
+  finishReason?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  temperature?: number;
+  maxTokens?: number;
+  streaming?: boolean;
+  error?: string;
+  rawError?: string;
+  timestamp: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -377,6 +411,15 @@ export interface ChatMessage {
   tokenUsage?: TokenUsageMetadata;
   comparisonResponses?: ComparisonModelResponse[];
   preferredComparisonModelId?: LuxoModelId;
+  errorDetail?: TechnicalErrorDetailClient;
+  debugMeta?: {
+    requestId?: string;
+    provider?: string;
+    resolvedModel?: string;
+    statusCode?: number;
+    latencyMs?: number;
+    finishReason?: string;
+  };
   imageUrl?: string;
   videoUrl?: string;
   posterUrl?: string;

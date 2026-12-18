@@ -16,18 +16,47 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { ChatThread, LuxoModelId, LuxoUser } from './types/luxo';
+import { DEFAULT_WORKING_MODEL_ID } from './utils/tokenLimitsEngine';
+
+export const USER_CHATS_PAGE_SIZE = 25;
+export const WORKSPACE_ITEMS_PAGE_SIZE = 40;
+export const COLLECTIONS_PAGE_SIZE = 25;
+
+export interface FirestorePageCursor {
+  updatedAtMs: number;
+  docId: string;
+}
+
+export interface FirestorePagedChatsResult {
+  chats: ChatThread[];
+  nextCursor: FirestorePageCursor | null;
+  hasMore: boolean;
+}
+
+// Session-scoped caches to prevent redundant parent/document reads before writes
+const verifiedParentDocUids = new Set<string>();
+const knownChatDocKeys = new Set<string>();
+const knownWorkspaceDocKeys = new Set<string>();
+const knownProjectDocKeys = new Set<string>();
 
 const app = initializeApp(firebaseConfig);
 const firestoreDatabaseId = (
@@ -74,6 +103,10 @@ onAuthStateChanged(auth, (fbUser) => {
   if (!fbUser) {
     inMemoryGmailAccessToken = null;
     inMemoryGmailEmail = null;
+    verifiedParentDocUids.clear();
+    knownChatDocKeys.clear();
+    knownWorkspaceDocKeys.clear();
+    knownProjectDocKeys.clear();
   }
 });
 
@@ -90,7 +123,7 @@ export function clearGmailAccessToken(): void {
   inMemoryGmailEmail = null;
 }
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'luxoaiofficial@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'theoaiofficial@gmail.com';
 
 export function isBootstrappedAdminEmail(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
@@ -305,12 +338,12 @@ function isCompleteChatRecordDoc(
 }
 
 export function sanitizeDisplayName(rawName?: string | null): string {
-  if (!rawName) return 'Luxo Kullanıcısı';
+  if (!rawName) return 'Theo Kullanıcısı';
   const withoutDomain = rawName.includes('@')
     ? rawName.split('@')[0]
     : rawName;
   const cleaned = withoutDomain.replace(/[^\p{L}\p{N}\s._-]/gu, '').trim();
-  return (cleaned || 'Luxo Kullanıcısı').slice(0, 80);
+  return (cleaned || 'Theo Kullanıcısı').slice(0, 80);
 }
 
 export function buildAvatarInitials(name: string): string {
@@ -320,7 +353,7 @@ export function buildAvatarInitials(name: string): string {
     .slice(0, 2)
     .map((p) => p[0].toUpperCase())
     .join('');
-  return (initials || 'LX').slice(0, 4);
+  return (initials || 'TH').slice(0, 4);
 }
 
 export async function signInWithGoogleFirebase(): Promise<FirebaseAuthUser> {
@@ -353,6 +386,9 @@ function safeBoundedStr(
 
 async function ensureParentUserDocReady(fbUser: FirebaseAuthUser): Promise<string> {
   const uid = sanitizeSafeId(fbUser.uid);
+  if (verifiedParentDocUids.has(uid)) {
+    return uid;
+  }
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
   const snap = await getDoc(userRef);
@@ -386,7 +422,10 @@ async function ensureParentUserDocReady(fbUser: FirebaseAuthUser): Promise<strin
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch((err) => handleFirestoreError(err, OperationType.WRITE, path));
+      verifiedParentDocUids.add(uid);
     }
+  } else {
+    verifiedParentDocUids.add(uid);
   }
   return uid;
 }
@@ -465,6 +504,7 @@ export async function ensureAndSyncUserProfile(
             await deleteDoc(userRef).catch(() => {});
           }
           await setDoc(userRef, createOrMigratePayload);
+          verifiedParentDocUids.add(uid);
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, path);
         }
@@ -483,6 +523,7 @@ export async function ensureAndSyncUserProfile(
       };
     }
 
+    verifiedParentDocUids.add(uid);
     const data = snap.data();
     return {
       id: uid,
@@ -560,13 +601,54 @@ export async function updateUserProfileInFirestore(
   }
 }
 
-export async function saveChatToFirestore(chat: ChatThread): Promise<boolean> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
-  const uid = await ensureParentUserDocReady(auth.currentUser);
-  const chatId = sanitizeSafeId(chat.id);
-  const path = `users/${uid}/chats/${chatId}`;
-  const chatRef = doc(db, 'users', uid, 'chats', chatId);
+function readTimestampMillis(val: unknown, fallback: number): number {
+  if (
+    val &&
+    typeof val === 'object' &&
+    typeof (val as { toMillis?: unknown }).toMillis === 'function'
+  ) {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+}
 
+function mapChatSnapshotDoc(
+  docId: string,
+  data: Record<string, unknown>
+): ChatThread {
+  const createdAt = readTimestampMillis(data.createdAt, Date.now());
+  const updatedAt = readTimestampMillis(data.updatedAt, createdAt);
+  const resolvedModelId = (String(data.modelId || DEFAULT_WORKING_MODEL_ID) as LuxoModelId);
+  const messages = [];
+  if (data.lastUserPrompt) {
+    messages.push({
+      id: `${docId}-u`,
+      role: 'user' as const,
+      content: String(data.lastUserPrompt),
+      timestamp: Math.max(0, updatedAt - 1000),
+    });
+  }
+  if (data.lastAssistantReply) {
+    messages.push({
+      id: `${docId}-a`,
+      role: 'assistant' as const,
+      content: String(data.lastAssistantReply),
+      modelId: resolvedModelId,
+      timestamp: updatedAt,
+    });
+  }
+  return {
+    id: String(data.chatId || docId),
+    userId: typeof data.ownerId === 'string' ? data.ownerId : undefined,
+    title: String(data.title || 'Kayıtlı Sohbet'),
+    modelId: resolvedModelId,
+    createdAt,
+    updatedAt,
+    messages,
+  };
+}
+
+function buildCompactChatFields(chat: ChatThread, uid: string, chatId: string) {
   const lastUserMsg =
     [...chat.messages].reverse().find((m) => m.role === 'user')?.content || '';
   const lastAssistantObj = [...chat.messages]
@@ -580,47 +662,117 @@ export async function saveChatToFirestore(chat: ChatThread): Promise<boolean> {
           .join('\n\n---\n\n')
       : '');
 
-  const rawModelId = String(chat.modelId || 'gemini-4-argon').slice(0, 128);
+  const rawModelId = String(chat.modelId || DEFAULT_WORKING_MODEL_ID).slice(0, 128);
   const modelId: string = /^[a-zA-Z0-9._:/-]{1,128}$/.test(rawModelId)
     ? rawModelId
-    : 'gemini-4-argon';
+    : DEFAULT_WORKING_MODEL_ID;
+
+  return {
+    chatId,
+    ownerId: uid,
+    title: (chat.title?.trim() || 'Yeni Sohbet').slice(0, 120),
+    modelId,
+    lastUserPrompt: lastUserMsg.slice(0, 4000),
+    lastAssistantReply: lastAssistantMsg.slice(0, 8000),
+    messageCount: Math.min(10000, Math.max(0, chat.messages.length)),
+  };
+}
+
+export async function saveChatToFirestore(chat: ChatThread): Promise<boolean> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  const uid = await ensureParentUserDocReady(auth.currentUser);
+  const chatId = sanitizeSafeId(chat.id);
+  const path = `users/${uid}/chats/${chatId}`;
+  const chatRef = doc(db, 'users', uid, 'chats', chatId);
+  const cacheKey = `${uid}:${chatId}`;
+  const fields = buildCompactChatFields(chat, uid, chatId);
 
   try {
-    const snap = await getDoc(chatRef);
-    const title = (chat.title?.trim() || 'Yeni Sohbet').slice(0, 120);
-    const lastUserPrompt = lastUserMsg.slice(0, 4000);
-    const lastAssistantReply = lastAssistantMsg.slice(0, 8000);
-    const messageCount = Math.min(10000, Math.max(0, chat.messages.length));
+    if (knownChatDocKeys.has(cacheKey)) {
+      try {
+        await updateDoc(chatRef, {
+          title: fields.title,
+          modelId: fields.modelId,
+          lastUserPrompt: fields.lastUserPrompt,
+          lastAssistantReply: fields.lastAssistantReply,
+          messageCount: fields.messageCount,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch {
+        knownChatDocKeys.delete(cacheKey);
+      }
+    }
 
+    const snap = await getDoc(chatRef);
     if (!snap.exists() || !isCompleteChatRecordDoc(snap.data(), uid, chatId)) {
       if (snap.exists()) {
         await deleteDoc(chatRef).catch(() => {});
       }
       await setDoc(chatRef, {
-        chatId,
-        ownerId: uid,
-        title,
-        modelId,
-        lastUserPrompt,
-        lastAssistantReply,
-        messageCount,
+        ...fields,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(chatRef, {
-        title,
-        modelId,
-        lastUserPrompt,
-        lastAssistantReply,
-        messageCount,
+        title: fields.title,
+        modelId: fields.modelId,
+        lastUserPrompt: fields.lastUserPrompt,
+        lastAssistantReply: fields.lastAssistantReply,
+        messageCount: fields.messageCount,
         updatedAt: serverTimestamp(),
       });
     }
+    knownChatDocKeys.add(cacheKey);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function batchSyncUserChatsToFirestore(
+  chats: ChatThread[]
+): Promise<number> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified || chats.length === 0) {
+    return 0;
+  }
+  const uid = await ensureParentUserDocReady(auth.currentUser);
+  let synced = 0;
+  for (let i = 0; i < chats.length; i += 450) {
+    const chunk = chats.slice(i, i + 450);
+    const batch = writeBatch(db);
+    for (const chat of chunk) {
+      const chatId = sanitizeSafeId(chat.id);
+      const chatRef = doc(db, 'users', uid, 'chats', chatId);
+      const fields = buildCompactChatFields(chat, uid, chatId);
+      const cacheKey = `${uid}:${chatId}`;
+      if (knownChatDocKeys.has(cacheKey)) {
+        batch.update(chatRef, {
+          title: fields.title,
+          modelId: fields.modelId,
+          lastUserPrompt: fields.lastUserPrompt,
+          lastAssistantReply: fields.lastAssistantReply,
+          messageCount: fields.messageCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(chatRef, {
+          ...fields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownChatDocKeys.add(cacheKey);
+      }
+      synced += 1;
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/chats`);
+    }
+  }
+  return synced;
 }
 
 export async function removeChatFromFirestore(chatIdRaw: string): Promise<void> {
@@ -629,20 +781,60 @@ export async function removeChatFromFirestore(chatIdRaw: string): Promise<void> 
   const chatId = sanitizeSafeId(chatIdRaw);
   const path = `users/${uid}/chats/${chatId}`;
   const chatRef = doc(db, 'users', uid, 'chats', chatId);
+  knownChatDocKeys.delete(`${uid}:${chatId}`);
 
   try {
-    const snap = await getDoc(chatRef);
-    if (snap.exists()) {
-      await deleteDoc(chatRef);
-    }
+    await deleteDoc(chatRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
+export async function batchDeleteUserChatsInFirestore(
+  chatIds?: string[]
+): Promise<number> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return 0;
+  const uid = await ensureParentUserDocReady(auth.currentUser);
+  const basePath = `users/${uid}/chats`;
+
+  try {
+    let targetIds = (chatIds || []).map((id) => sanitizeSafeId(id));
+    if (targetIds.length === 0) {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', uid, 'chats'),
+          where('ownerId', '==', uid),
+          limit(200)
+        )
+      );
+      targetIds = snap.docs.map((d) => sanitizeSafeId(d.id));
+    }
+    if (targetIds.length === 0) return 0;
+
+    let deleted = 0;
+    for (let i = 0; i < targetIds.length; i += 450) {
+      const chunk = targetIds.slice(i, i + 450);
+      const batch = writeBatch(db);
+      for (const chatId of chunk) {
+        batch.delete(doc(db, 'users', uid, 'chats', chatId));
+        knownChatDocKeys.delete(`${uid}:${chatId}`);
+        deleted += 1;
+      }
+      await batch.commit();
+    }
+    return deleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, basePath);
+  }
+}
+
 export function subscribeUserChats(
   uidRaw: string,
-  onReceive: (synced: ChatThread[]) => void
+  onReceive: (
+    synced: ChatThread[],
+    meta?: { nextCursor: FirestorePageCursor | null; hasMore: boolean }
+  ) => void,
+  pageLimit = USER_CHATS_PAGE_SIZE
 ): () => void {
   const current = auth.currentUser;
   if (!current || !uidRaw) {
@@ -653,50 +845,87 @@ export function subscribeUserChats(
     return () => {};
   }
 
+  const boundedLimit = Math.min(100, Math.max(1, pageLimit));
   const path = `users/${uid}/chats`;
   const chatsCol = collection(db, 'users', uid, 'chats');
-  // Explicitly filter by ownerId == uid to satisfy Pillar 8 (resource.data.ownerId == request.auth.uid)
-  const chatsQuery = query(chatsCol, where('ownerId', '==', uid));
+  // Bound reads with orderBy(updatedAt, documentId) + limit; enforce ownerId == uid for Pillar 8
+  const chatsQuery = query(
+    chatsCol,
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    orderBy(documentId(), 'desc'),
+    limit(boundedLimit)
+  );
 
   return onSnapshot(
     chatsQuery,
     (snapshot) => {
       const loaded: ChatThread[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        const messages = [];
-        if (data.lastUserPrompt) {
-          messages.push({
-            id: `${d.id}-u`,
-            role: 'user' as const,
-            content: String(data.lastUserPrompt),
-            timestamp: Date.now() - 1000,
-          });
-        }
-        if (data.lastAssistantReply) {
-          messages.push({
-            id: `${d.id}-a`,
-            role: 'assistant' as const,
-            content: String(data.lastAssistantReply),
-            modelId: (data.modelId as LuxoModelId) || 'luxo-flash',
-            timestamp: Date.now(),
-          });
-        }
-        return {
-          id: data.chatId || d.id,
-          userId: data.ownerId,
-          title: data.title || 'Kayıtlı Sohbet',
-          modelId: (data.modelId as LuxoModelId) || 'luxo-flash',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          messages,
-        };
+        knownChatDocKeys.add(`${uid}:${d.id}`);
+        return mapChatSnapshotDoc(d.id, d.data());
       });
-      onReceive(loaded);
+      const lastDoc = snapshot.docs[snapshot.docs.length - 1];
+      const nextCursor =
+        lastDoc && snapshot.docs.length >= boundedLimit
+          ? {
+              updatedAtMs: readTimestampMillis(lastDoc.data()?.updatedAt, Date.now()),
+              docId: lastDoc.id,
+            }
+          : null;
+      onReceive(loaded, {
+        nextCursor,
+        hasMore: snapshot.docs.length >= boundedLimit,
+      });
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
+}
+
+export async function fetchMoreUserChatsPage(
+  uidRaw: string,
+  cursor: FirestorePageCursor,
+  pageLimit = USER_CHATS_PAGE_SIZE
+): Promise<FirestorePagedChatsResult> {
+  const current = auth.currentUser;
+  if (!current || !uidRaw) {
+    return { chats: [], nextCursor: null, hasMore: false };
+  }
+  const uid = sanitizeSafeId(current.uid);
+  if (sanitizeSafeId(uidRaw) !== uid) {
+    return { chats: [], nextCursor: null, hasMore: false };
+  }
+
+  const boundedLimit = Math.min(100, Math.max(1, pageLimit));
+  const path = `users/${uid}/chats`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'chats'),
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      startAfter(Timestamp.fromMillis(cursor.updatedAtMs), cursor.docId),
+      limit(boundedLimit)
+    );
+    const snapshot = await getDocs(q);
+    const chats = snapshot.docs.map((d) => {
+      knownChatDocKeys.add(`${uid}:${d.id}`);
+      return mapChatSnapshotDoc(d.id, d.data());
+    });
+    const lastDoc = snapshot.docs[snapshot.docs.length - 1];
+    const hasMore = snapshot.docs.length >= boundedLimit;
+    const nextCursor =
+      lastDoc && hasMore
+        ? {
+            updatedAtMs: readTimestampMillis(lastDoc.data()?.updatedAt, Date.now()),
+            docId: lastDoc.id,
+          }
+        : null;
+    return { chats, nextCursor, hasMore };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function registerWithEmailPassword(
@@ -706,7 +935,7 @@ export async function registerWithEmailPassword(
 ): Promise<{ user: FirebaseAuthUser; verificationSent: boolean }> {
   const cleanEmail = email.trim();
   const cleanPass = pass.trim();
-  const safeName = sanitizeDisplayName(displayName.trim() || 'Luxo Kullanıcısı');
+  const safeName = sanitizeDisplayName(displayName.trim() || 'Theo Kullanıcısı');
   const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass);
   await updateProfile(userCredential.user, { displayName: safeName }).catch(() => {});
   let verificationSent = false;
@@ -762,7 +991,7 @@ export async function submitFeedbackToFirestore(
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const feedbackId = `fb_${Date.now()}`;
   const path = `feedback/${feedbackId}`;
-  const safeSubject = (subject.trim() || `${category} - Luxo AI`).slice(0, 120);
+  const safeSubject = (subject.trim() || `${category} - Theo AI`).slice(0, 120);
   const safeMessage = (message.trim() || safeSubject).slice(0, 2000);
 
   const payload: Record<string, unknown> = {
@@ -1020,6 +1249,59 @@ export async function syncPrivateRoomToFirestore(room: {
   }
 }
 
+export async function createPrivateRoomWithWelcomeBatch(input: {
+  room: {
+    id: string;
+    name: string;
+    topic: string;
+    roomType: 'direct' | 'private-room';
+    memberUids: string[];
+  };
+  welcomeMessage?: {
+    messageId: string;
+    senderName: string;
+    content: string;
+  };
+}): Promise<void> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  const uid = sanitizeSafeId(auth.currentUser.uid);
+  const roomId = sanitizeSafeId(input.room.id);
+  const roomPath = `privateRooms/${roomId}`;
+  const roomRef = doc(db, 'privateRooms', roomId);
+  const memberIds = Array.from(
+    new Set([uid, ...input.room.memberUids.map((m) => sanitizeSafeId(m))])
+  ).slice(0, 10);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(roomRef, {
+      roomId,
+      name: input.room.name.trim().slice(0, 80),
+      topic: input.room.topic.trim().slice(0, 200),
+      roomType: input.room.roomType,
+      ownerId: uid,
+      memberIds,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (input.welcomeMessage) {
+      const msgId = sanitizeSafeId(input.welcomeMessage.messageId);
+      batch.set(doc(db, 'privateRooms', roomId, 'messages', msgId), {
+        messageId: msgId,
+        roomId,
+        senderId: uid,
+        senderName: sanitizeDisplayName(input.welcomeMessage.senderName).slice(0, 80),
+        content: input.welcomeMessage.content.trim().slice(0, 2000),
+        visibleToUids: memberIds,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, roomPath);
+  }
+}
+
 export async function syncRoomMessageToFirestore(input: {
   roomId: string;
   messageId: string;
@@ -1111,13 +1393,30 @@ export async function syncLangdockItemToFirestore(input: {
   const itemId = sanitizeSafeId(input.id);
   const path = `users/${uid}/workspaceItems/${itemId}`;
   const itemRef = doc(db, 'users', uid, 'workspaceItems', itemId);
+  const cacheKey = `${uid}:${itemId}`;
 
-  const safeTitle = safeBoundedStr(input.title, 'Langdock Öğesi', 120);
+  const safeTitle = safeBoundedStr(input.title, 'Theo Öğesi', 120);
   const safeCategory = safeBoundedStr(input.category, 'Genel', 60);
-  const safeModelId = safeBoundedStr(input.modelId, 'gemini-4-hydrogen', 40);
+  const safeModelId = safeBoundedStr(input.modelId, DEFAULT_WORKING_MODEL_ID, 40);
   const safeContent = String(input.content || '').slice(0, 4000);
 
   try {
+    if (knownWorkspaceDocKeys.has(cacheKey)) {
+      try {
+        await updateDoc(itemRef, {
+          title: safeTitle,
+          category: safeCategory,
+          modelId: safeModelId,
+          content: safeContent,
+          isEnabled: Boolean(input.isEnabled),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch {
+        knownWorkspaceDocKeys.delete(cacheKey);
+      }
+    }
+
     const snap = await getDoc(itemRef);
     if (!snap.exists()) {
       await setDoc(itemRef, {
@@ -1142,10 +1441,75 @@ export async function syncLangdockItemToFirestore(input: {
         updatedAt: serverTimestamp(),
       });
     }
+    knownWorkspaceDocKeys.add(cacheKey);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export async function batchSyncWorkspaceItemsToFirestore(
+  items: Array<{
+    id: string;
+    itemType: 'assistant' | 'prompt' | 'knowledge' | 'workflow' | 'integration';
+    title: string;
+    category: string;
+    modelId: string;
+    content: string;
+    isEnabled: boolean;
+  }>
+): Promise<number> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified || items.length === 0) {
+    return 0;
+  }
+  const uid = await ensureParentUserDocReady(auth.currentUser);
+  let synced = 0;
+
+  for (let i = 0; i < items.length; i += 450) {
+    const chunk = items.slice(i, i + 450);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const itemId = sanitizeSafeId(item.id);
+      const itemRef = doc(db, 'users', uid, 'workspaceItems', itemId);
+      const cacheKey = `${uid}:${itemId}`;
+      const safeTitle = safeBoundedStr(item.title, 'Theo Öğesi', 120);
+      const safeCategory = safeBoundedStr(item.category, 'Genel', 60);
+      const safeModelId = safeBoundedStr(item.modelId, DEFAULT_WORKING_MODEL_ID, 40);
+      const safeContent = String(item.content || '').slice(0, 4000);
+
+      if (knownWorkspaceDocKeys.has(cacheKey)) {
+        batch.update(itemRef, {
+          title: safeTitle,
+          category: safeCategory,
+          modelId: safeModelId,
+          content: safeContent,
+          isEnabled: Boolean(item.isEnabled),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(itemRef, {
+          itemId,
+          ownerId: uid,
+          itemType: item.itemType,
+          title: safeTitle,
+          category: safeCategory,
+          modelId: safeModelId,
+          content: safeContent,
+          isEnabled: Boolean(item.isEnabled),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownWorkspaceDocKeys.add(cacheKey);
+      }
+      synced += 1;
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/workspaceItems`);
+    }
+  }
+  return synced;
 }
 
 export async function deleteLangdockItemFromFirestore(
@@ -1156,12 +1520,10 @@ export async function deleteLangdockItemFromFirestore(
   const itemId = sanitizeSafeId(itemIdRaw);
   const path = `users/${uid}/workspaceItems/${itemId}`;
   const itemRef = doc(db, 'users', uid, 'workspaceItems', itemId);
+  knownWorkspaceDocKeys.delete(`${uid}:${itemId}`);
 
   try {
-    const snap = await getDoc(itemRef);
-    if (snap.exists()) {
-      await deleteDoc(itemRef);
-    }
+    await deleteDoc(itemRef);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1169,31 +1531,40 @@ export async function deleteLangdockItemFromFirestore(
 
 export function subscribeLangdockWorkspaceItems(
   uidRaw: string,
-  onReceive: (items: SyncedLangdockFirestoreRecord[]) => void
+  onReceive: (items: SyncedLangdockFirestoreRecord[]) => void,
+  pageLimit = WORKSPACE_ITEMS_PAGE_SIZE
 ): () => void {
   const current = auth.currentUser;
   if (!current || !uidRaw) return () => {};
   const uid = sanitizeSafeId(current.uid);
   if (sanitizeSafeId(uidRaw) !== uid) return () => {};
 
+  const boundedLimit = Math.min(100, Math.max(1, pageLimit));
   const path = `users/${uid}/workspaceItems`;
   const colRef = collection(db, 'users', uid, 'workspaceItems');
-  const q = query(colRef, where('ownerId', '==', uid));
+  const q = query(
+    colRef,
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    orderBy(documentId(), 'desc'),
+    limit(boundedLimit)
+  );
 
   return onSnapshot(
     q,
     (snapshot) => {
       const items: SyncedLangdockFirestoreRecord[] = snapshot.docs.map((d) => {
         const data = d.data();
+        knownWorkspaceDocKeys.add(`${uid}:${d.id}`);
         return {
           id: String(data.itemId || d.id),
           itemType: (data.itemType as SyncedLangdockFirestoreRecord['itemType']) || 'assistant',
           title: String(data.title || 'Öğe'),
           category: String(data.category || 'Genel'),
-          modelId: String(data.modelId || 'gemini-4-hydrogen'),
+          modelId: String(data.modelId || DEFAULT_WORKING_MODEL_ID),
           content: String(data.content || ''),
           isEnabled: Boolean(data.isEnabled),
-          updatedAtMs: Date.now(),
+          updatedAtMs: readTimestampMillis(data.updatedAt, Date.now()),
         };
       });
       onReceive(items);
@@ -1217,14 +1588,31 @@ export async function syncProjectV2ToFirestore(input: {
   const projectId = sanitizeSafeId(input.id);
   const path = `users/${uid}/projects/${projectId}`;
   const ref = doc(db, 'users', uid, 'projects', projectId);
+  const cacheKey = `${uid}:${projectId}`;
 
-  const safeName = safeBoundedStr(input.name, 'Luxo Projesi', 120);
+  const safeName = safeBoundedStr(input.name, 'Theo Projesi', 120);
   const safeDesc = String(input.description || '').slice(0, 500);
   const safeCategory = safeBoundedStr(input.category, 'Genel', 60);
   const safePrompt = String(input.systemPrompt || '').slice(0, 4000);
   const safeColor = safeBoundedStr(input.color, '#7c3aed', 24);
 
   try {
+    if (knownProjectDocKeys.has(cacheKey)) {
+      try {
+        await updateDoc(ref, {
+          name: safeName,
+          description: safeDesc,
+          category: safeCategory,
+          systemPrompt: safePrompt,
+          color: safeColor,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      } catch {
+        knownProjectDocKeys.delete(cacheKey);
+      }
+    }
+
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       await setDoc(ref, {
@@ -1248,9 +1636,118 @@ export async function syncProjectV2ToFirestore(input: {
         updatedAt: serverTimestamp(),
       });
     }
+    knownProjectDocKeys.add(cacheKey);
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchUserDocumentsPage(
+  uidRaw: string,
+  cursor?: FirestorePageCursor | null,
+  pageLimit = COLLECTIONS_PAGE_SIZE
+): Promise<{
+  items: Array<Record<string, unknown> & { id: string }>;
+  nextCursor: FirestorePageCursor | null;
+  hasMore: boolean;
+}> {
+  const current = auth.currentUser;
+  if (!current || !uidRaw) return { items: [], nextCursor: null, hasMore: false };
+  const uid = sanitizeSafeId(current.uid);
+  if (sanitizeSafeId(uidRaw) !== uid) return { items: [], nextCursor: null, hasMore: false };
+
+  const boundedLimit = Math.min(100, Math.max(1, pageLimit));
+  const path = `users/${uid}/documents`;
+  try {
+    const baseConstraints = [
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+    ];
+    const q = cursor
+      ? query(
+          collection(db, 'users', uid, 'documents'),
+          ...baseConstraints,
+          startAfter(Timestamp.fromMillis(cursor.updatedAtMs), cursor.docId),
+          limit(boundedLimit)
+        )
+      : query(
+          collection(db, 'users', uid, 'documents'),
+          ...baseConstraints,
+          limit(boundedLimit)
+        );
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const lastDoc = snap.docs[snap.docs.length - 1];
+    const hasMore = snap.docs.length >= boundedLimit;
+    return {
+      items,
+      nextCursor:
+        lastDoc && hasMore
+          ? {
+              updatedAtMs: readTimestampMillis(lastDoc.data()?.updatedAt, Date.now()),
+              docId: lastDoc.id,
+            }
+          : null,
+      hasMore,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchUserArenaHistoryPage(
+  uidRaw: string,
+  cursor?: FirestorePageCursor | null,
+  pageLimit = COLLECTIONS_PAGE_SIZE
+): Promise<{
+  items: Array<Record<string, unknown> & { id: string }>;
+  nextCursor: FirestorePageCursor | null;
+  hasMore: boolean;
+}> {
+  const current = auth.currentUser;
+  if (!current || !uidRaw) return { items: [], nextCursor: null, hasMore: false };
+  const uid = sanitizeSafeId(current.uid);
+  if (sanitizeSafeId(uidRaw) !== uid) return { items: [], nextCursor: null, hasMore: false };
+
+  const boundedLimit = Math.min(100, Math.max(1, pageLimit));
+  const path = `users/${uid}/arenaHistory`;
+  try {
+    const baseConstraints = [
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+    ];
+    const q = cursor
+      ? query(
+          collection(db, 'users', uid, 'arenaHistory'),
+          ...baseConstraints,
+          startAfter(Timestamp.fromMillis(cursor.updatedAtMs), cursor.docId),
+          limit(boundedLimit)
+        )
+      : query(
+          collection(db, 'users', uid, 'arenaHistory'),
+          ...baseConstraints,
+          limit(boundedLimit)
+        );
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const lastDoc = snap.docs[snap.docs.length - 1];
+    const hasMore = snap.docs.length >= boundedLimit;
+    return {
+      items,
+      nextCursor:
+        lastDoc && hasMore
+          ? {
+              updatedAtMs: readTimestampMillis(lastDoc.data()?.updatedAt, Date.now()),
+              docId: lastDoc.id,
+            }
+          : null,
+      hasMore,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 

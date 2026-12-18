@@ -452,7 +452,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setFormatting('Varsayılan');
     setEmojiLevel('Varsayılan');
     setCustomInstructions('');
-    setDefaultModelId('gemini-4-carbon');
+    setDefaultModelId(DEFAULT_WORKING_MODEL_ID);
     setReasoningLevel('balanced');
     setTemperature(0.7);
     setShowThinkingSteps(true);
@@ -467,7 +467,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setWorkspaceName('Kişisel');
     onUpdateUser({
       theme: 'system',
-      defaultModelId: 'gemini-4-carbon',
+      defaultModelId: DEFAULT_WORKING_MODEL_ID,
       reasoningLevel: 'balanced',
       temperature: 0.7,
       showThinkingSteps: true,
@@ -503,12 +503,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'customization') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -517,7 +517,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={handleSaveCustomization}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer text-neutral-900 dark:text-white"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer text-neutral-900 dark:text-white"
             aria-label="Kaydet"
             title="Kaydet"
           >
@@ -526,7 +526,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-5 pb-24 max-w-xl mx-auto w-full space-y-6">
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
             {[
               { id: 'tone', label: 'Temel üslup ve ton', value: tone },
               { id: 'warmth', label: 'Samimiyet', value: warmth },
@@ -559,7 +559,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h3 className="text-sm font-medium text-neutral-500 dark:text-neutral-400 px-1">
               Özel talimatlar
             </h3>
-            <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs">
+            <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs">
               <textarea
                 rows={6}
                 maxLength={1500}
@@ -662,17 +662,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'plugins') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -688,7 +688,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h3 className="text-xs font-semibold text-neutral-500 px-2">
               Aktif Luxo AI Yetenek Modülleri
             </h3>
-            <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
+            <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
               {plugins.map((pl) => (
                 <div
                   key={pl.id}
@@ -740,17 +740,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'memory') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -764,7 +764,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Siz sohbet ettikçe Luxo AI önemli tercihleri ve teknik detayları hatırlar; bu da yanıtları daha tutarlı ve kişiselleştirilmiş hale getirir.
           </p>
 
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs flex items-center justify-between">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs flex items-center justify-between">
             <div>
               <h4 className="text-sm font-medium">Bellek Özelliği</h4>
               <p className="text-xs text-neutral-400 mt-0.5">
@@ -790,7 +790,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-neutral-100 dark:border-neutral-800">
               <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 tabular-nums">
                 Belleği Yönet ({memoryItems.length} detay)
@@ -873,17 +873,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'voice') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -895,7 +895,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-5 max-w-xl mx-auto w-full space-y-4">
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs flex items-center justify-between gap-2">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs flex items-center justify-between gap-2">
             <div>
               <span className="text-sm font-bold block">Konuşma Hızı</span>
               <span className="text-xs text-neutral-400">
@@ -936,7 +936,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className={`p-4 rounded-3xl border transition cursor-pointer flex items-center justify-between gap-3 ${
                   selectedVoice === voice.name
                     ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-xs'
-                    : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#18181b]'
+                    : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#232220]'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -997,12 +997,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'profile') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1019,7 +1019,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               setSubView(null);
               showToast('Profil adı güncellendi.');
             }}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs text-neutral-900 dark:text-white cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs text-neutral-900 dark:text-white cursor-pointer"
             aria-label="Kaydet"
           >
             <Check className="w-5 h-5" />
@@ -1027,7 +1027,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-6 max-w-xl mx-auto w-full space-y-4">
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
             <div>
               <label className="block text-xs font-semibold text-neutral-500 mb-1.5">
                 Görünen Adınız
@@ -1144,12 +1144,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'data' || subView === 'storage') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1161,7 +1161,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-6 max-w-xl mx-auto w-full space-y-4">
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
             <div className="flex justify-between text-sm">
               <span className="text-neutral-500">Senkronizasyon Modu</span>
               <span className="font-bold text-blue-500">
@@ -1176,7 +1176,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
             <button
               type="button"
               onClick={() => {
@@ -1218,17 +1218,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'ai_tuning') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1239,7 +1239,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={handleSaveAiTuning}
-            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs text-neutral-900 dark:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Kaydet"
           >
             <Check className="w-5 h-5" />
@@ -1248,7 +1248,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="flex-1 overflow-y-auto px-4 py-6 pb-24 max-w-xl mx-auto w-full space-y-5">
           {/* Default Model */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
             <div>
               <span className="text-sm font-bold block text-neutral-900 dark:text-white">
                 Varsayılan Model Tercihi
@@ -1314,7 +1314,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Reasoning Level */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
             <div>
               <span className="text-sm font-bold block text-neutral-900 dark:text-white">
                 Akıl Yürütme (Reasoning) Derinliği
@@ -1370,7 +1370,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Response Stream Speed */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
             <div className="flex items-center gap-2">
               <Zap className="w-4 h-4 text-amber-500" />
               <div>
@@ -1409,7 +1409,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Temperature / Creativity Slider */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <span className="text-sm font-bold block text-neutral-900 dark:text-white">
@@ -1441,7 +1441,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Code Theme & Typography */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
             <div>
               <span className="text-sm font-bold block text-neutral-900 dark:text-white">
                 Görünüm & Tipografi
@@ -1467,7 +1467,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() => setFontSize(f.id as typeof fontSize)}
                     className={`px-3 py-1 rounded-xl text-xs font-medium transition cursor-pointer ${
                       fontSize === f.id
-                        ? 'bg-white dark:bg-[#18181b] text-neutral-900 dark:text-white shadow-xs font-bold'
+                        ? 'bg-white dark:bg-[#232220] text-neutral-900 dark:text-white shadow-xs font-bold'
                         : 'text-neutral-500'
                     }`}
                   >
@@ -1493,7 +1493,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() => setCodeTheme(c.id as typeof codeTheme)}
                     className={`px-3 py-1 rounded-xl text-xs font-medium transition cursor-pointer ${
                       codeTheme === c.id
-                        ? 'bg-white dark:bg-[#18181b] text-neutral-900 dark:text-white shadow-xs font-bold'
+                        ? 'bg-white dark:bg-[#232220] text-neutral-900 dark:text-white shadow-xs font-bold'
                         : 'text-neutral-500'
                     }`}
                   >
@@ -1505,7 +1505,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Response Conciseness, Code Strictness & Auto-Verification */}
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
             <div>
               <span className="text-sm font-bold block text-neutral-900 dark:text-white">
                 Yanıt Yoğunluğu &amp; Kod Mühendisliği
@@ -1654,17 +1654,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     };
 
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1685,7 +1685,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onLockModelCatalog();
                 showToast('Model kataloğu kilitlendi.');
               }}
-              className="px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 text-[11px] font-semibold flex items-center gap-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+              className="px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 text-[11px] font-semibold flex items-center gap-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
               title="Kataloğu Kilitle"
             >
               <Lock className="w-3.5 h-3.5 text-amber-500" />
@@ -1700,7 +1700,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {!isCatalogUnlocked ? (
             <div
               data-testid="extended-catalog-lock-card"
-              className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-6 shadow-xs space-y-4"
+              className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-6 shadow-xs space-y-4"
             >
               <div className="flex items-start gap-3">
                 <div className="w-11 h-11 rounded-2xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 flex items-center justify-center shrink-0">
@@ -1753,7 +1753,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           ) : (
             <div data-testid="extended-catalog-unlocked-panel" className="space-y-4">
-              <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs space-y-3">
+              <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <span className="text-xs font-bold text-neutral-900 dark:text-white block">
@@ -1842,7 +1842,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         isActive
                           ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30 shadow-xs'
                           : av.unlocked
-                          ? 'border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#18181b] hover:border-neutral-300 dark:hover:border-neutral-700'
+                          ? 'border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#232220] hover:border-neutral-300 dark:hover:border-neutral-700'
                           : 'border-neutral-200/70 dark:border-neutral-800/70 bg-neutral-50/80 dark:bg-[#141518] opacity-75'
                       }`}
                     >
@@ -1883,7 +1883,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {filteredExtendedIds.length === 0 && (
-                <div className="p-8 text-center text-xs text-neutral-500 dark:text-neutral-400 bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200 dark:border-neutral-800">
+                <div className="p-8 text-center text-xs text-neutral-500 dark:text-neutral-400 bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200 dark:border-neutral-800">
                   Aramanızla eşleşen model bulunamadı.
                 </div>
               )}
@@ -1896,12 +1896,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView === 'feedback') {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-10 h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-10 h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1913,7 +1913,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 py-6 max-w-xl mx-auto w-full space-y-4">
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-6 shadow-xs space-y-4 text-center">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-6 shadow-xs space-y-4 text-center">
             <div className="w-14 h-14 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center mx-auto">
               <Bug className="w-7 h-7" />
             </div>
@@ -1938,7 +1938,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
 
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3 text-xs">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3 text-xs">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-semibold">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Sıfır E-posta Teşhiri Garantisi</span>
@@ -1954,17 +1954,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   if (subView) {
     return (
-      <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+      <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
         {toast && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
             {toast}
           </div>
         )}
-        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#000000] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
+        <header className="flex items-center justify-between px-4 py-3 bg-white dark:bg-[#1b1a18] border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
           <button
             type="button"
             onClick={() => setSubView(null)}
-            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+            className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
             aria-label="Geri Dön"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -1986,7 +1986,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex-1 overflow-y-auto px-4 py-6 max-w-xl mx-auto w-full space-y-4">
           {subView === 'github' && (
             <div data-testid="settings-github-subview" className="space-y-4 pb-8">
-              <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
+              <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 flex items-center justify-center shrink-0">
                     <GitBranch className="w-5 h-5" />
@@ -2035,7 +2035,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3.5">
+              <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3.5">
                 <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
                   Kendi GitHub Deponuzu Bağlayın
                 </h3>
@@ -2114,7 +2114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           href={parsedSavedGithubRepo.pagesUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#18181b] text-neutral-800 dark:text-neutral-200 font-semibold text-xs inline-flex items-center gap-1.5"
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#232220] text-neutral-800 dark:text-neutral-200 font-semibold text-xs inline-flex items-center gap-1.5"
                         >
                           <Rocket className="w-3.5 h-3.5 text-blue-500" />
                           <span>Pages Sitesini Aç</span>
@@ -2125,7 +2125,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 )}
               </div>
 
-              <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
+              <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-bold text-neutral-900 dark:text-white">
                     <Terminal className="w-4 h-4 text-indigo-500" />
@@ -2176,7 +2176,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {subView !== 'github' && (
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-5 shadow-xs space-y-4">
             {subView === 'safety' && (
               <div className="flex items-center justify-between">
                 <div>
@@ -2305,7 +2305,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#f8f8f8] dark:bg-[#000000] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
+    <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
       {toast && (
         <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full shadow-lg">
           {toast}
@@ -2316,7 +2316,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           onClick={onBack}
-          className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+          className="w-11 h-11 sm:w-10 sm:h-10 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 flex items-center justify-center shadow-xs hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
           aria-label="Geri Dön"
         >
           <ArrowLeft className="w-5 h-5" />
@@ -2332,7 +2332,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Top Sticky Search Bar for Instant Setting Filtering */}
       <div className="px-4 py-2.5 bg-white/80 dark:bg-[#09090b]/80 backdrop-blur-md border-b border-neutral-200/60 dark:border-neutral-900 shrink-0">
-        <div className="flex items-center gap-2.5 px-4 py-2 bg-neutral-100/90 dark:bg-[#18181b] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 focus-within:border-blue-500/60 focus-within:ring-2 focus-within:ring-blue-500/15 transition max-w-xl mx-auto w-full">
+        <div className="flex items-center gap-2.5 px-4 py-2 bg-neutral-100/90 dark:bg-[#232220] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 focus-within:border-blue-500/60 focus-within:ring-2 focus-within:ring-blue-500/15 transition max-w-xl mx-auto w-full">
           <Search className="w-4 h-4 text-neutral-400 shrink-0" />
           <input
             type="text"
@@ -2378,7 +2378,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 p-2 rounded-2xl bg-white dark:bg-[#18181b] border border-neutral-200/80 dark:border-neutral-800">
+          <div className="flex items-center gap-2 p-2 rounded-2xl bg-white dark:bg-[#232220] border border-neutral-200/80 dark:border-neutral-800">
             <span className="text-xs font-mono text-neutral-600 dark:text-neutral-300 truncate flex-1 px-1">
               {STANDALONE_DIRECT_URL}
             </span>
@@ -2507,7 +2507,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           : 'Doğrulama henüz tamamlanmadı.'
                       );
                     }}
-                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#232220] border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-emerald-500" />
                     <span>Doğrulamayı Yenile</span>
@@ -2526,7 +2526,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => handleThemeChange(resolvedIsDark ? 'light' : 'dark')}
-            className="p-3.5 rounded-2xl bg-white dark:bg-[#18181b] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
+            className="p-3.5 rounded-2xl bg-white dark:bg-[#232220] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
           >
             <div className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               {resolvedIsDark ? (
@@ -2552,7 +2552,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => setSubView('ai_tuning')}
-            className="p-3.5 rounded-2xl bg-white dark:bg-[#18181b] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
+            className="p-3.5 rounded-2xl bg-white dark:bg-[#232220] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
           >
             <div className="w-9 h-9 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4" />
@@ -2571,7 +2571,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={() => setSubView('ai_tuning')}
-            className="p-3.5 rounded-2xl bg-white dark:bg-[#18181b] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
+            className="p-3.5 rounded-2xl bg-white dark:bg-[#232220] border border-neutral-200/80 dark:border-neutral-800 hover:border-blue-400/60 transition text-left cursor-pointer shadow-xs flex items-center gap-3"
           >
             <div className="w-9 h-9 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <Sliders className="w-4 h-4" />
@@ -2601,7 +2601,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
             Luxo AI&apos;m
           </h3>
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {matchesSearch('Bildirimler') && onOpenNotifications && (
               <button
                 type="button"
@@ -2722,7 +2722,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
             Hesap
           </h3>
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {(matchesSearch('Gmail') ||
               matchesSearch('Google Workspace') ||
               matchesSearch('E-posta')) &&
@@ -2868,7 +2868,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
             Uygulama
           </h3>
-          <div className="bg-white dark:bg-[#18181b] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
+          <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {(matchesSearch('Diğer Modeller') ||
               matchesSearch('Katalog') ||
               matchesSearch('Şifreli') ||
@@ -3165,7 +3165,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             data-testid="settings-export-prefs-btn"
             onClick={handleExportSettingsJson}
-            className="py-3.5 px-4 bg-white dark:bg-[#18181b] rounded-2xl border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-neutral-50 dark:hover:bg-neutral-800/70 transition cursor-pointer shadow-xs"
+            className="py-3.5 px-4 bg-white dark:bg-[#232220] rounded-2xl border border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-neutral-50 dark:hover:bg-neutral-800/70 transition cursor-pointer shadow-xs"
           >
             <Download className="w-4 h-4 text-blue-500" />
             <span>Ayarları Dışa Aktar (.json)</span>
@@ -3174,7 +3174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="button"
             data-testid="settings-reset-defaults-btn"
             onClick={handleResetSettingsDefaults}
-            className="py-3.5 px-4 bg-white dark:bg-[#18181b] rounded-2xl border border-neutral-200 dark:border-neutral-800 text-amber-600 dark:text-amber-400 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-amber-50 dark:hover:bg-amber-950/20 transition cursor-pointer shadow-xs"
+            className="py-3.5 px-4 bg-white dark:bg-[#232220] rounded-2xl border border-neutral-200 dark:border-neutral-800 text-amber-600 dark:text-amber-400 font-semibold text-xs flex items-center justify-center gap-2 hover:bg-amber-50 dark:hover:bg-amber-950/20 transition cursor-pointer shadow-xs"
           >
             <RefreshCw className="w-4 h-4" />
             <span>Varsayılanlara Sıfırla</span>
@@ -3185,7 +3185,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onSignOut}
-            className="w-full py-4 px-4 bg-white dark:bg-[#18181b] rounded-full border border-neutral-200 dark:border-neutral-800 text-rose-600 dark:text-rose-400 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition cursor-pointer shadow-xs"
+            className="w-full py-4 px-4 bg-white dark:bg-[#232220] rounded-full border border-neutral-200 dark:border-neutral-800 text-rose-600 dark:text-rose-400 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition cursor-pointer shadow-xs"
           >
             <LogOut className="w-4 h-4" />
             <span>Oturumu kapat</span>
@@ -3200,7 +3200,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-[#18181b] rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-4 text-center text-neutral-900 dark:text-neutral-100"
+            className="w-full max-w-sm bg-white dark:bg-[#232220] rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-4 text-center text-neutral-900 dark:text-neutral-100"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">

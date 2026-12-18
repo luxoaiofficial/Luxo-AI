@@ -5,7 +5,7 @@ import type {
   LuxoUser,
   ModelTokenLimitOverride,
   ProviderConnectionStatusMap,
-} from '../types/luxo';
+} from '../types/luxo.ts';
 
 export const TOKEN_OVERRIDES_STORAGE_KEY = 'luxo_model_token_overrides_v1';
 export const DAILY_USAGE_STORAGE_KEY = 'luxo_daily_token_usage_v1';
@@ -41,6 +41,8 @@ export const DEFAULT_PROVIDER_STATUS: ProviderConnectionStatusMap = {
   sambanova: false,
   cohere: false,
   huggingface: false,
+  freellm: false,
+  unorouter: false,
 };
 
 export const PROVIDER_META: Record<
@@ -63,6 +65,18 @@ export const PROVIDER_META: Record<
     shortLabel: 'OpenRouter',
     envKeyHint: 'OPENROUTER_API_KEY',
     accentColor: '#8b5cf6',
+  },
+  freellm: {
+    label: 'FreeLLM API',
+    shortLabel: 'FreeLLM',
+    envKeyHint: 'FREELLM_API_KEY',
+    accentColor: '#0d9488',
+  },
+  unorouter: {
+    label: 'UnoRouter',
+    shortLabel: 'UnoRouter',
+    envKeyHint: 'UNOROUTER_API_KEY',
+    accentColor: '#228b3b',
   },
   groq: {
     label: 'Groq',
@@ -161,16 +175,18 @@ export const PROVIDER_META: Record<
     accentColor: '#db2777',
   },
   luxo: {
-    label: 'Luxo Akıllı Yönlendirme',
-    shortLabel: 'Luxo',
+    label: 'Theo Akıllı Yönlendirme',
+    shortLabel: 'Theo AI',
     envKeyHint: 'GEMINI_API_KEY',
     accentColor: '#0284c7',
   },
 };
 
 export const LIVE_VERIFIED_GOOGLE_MODELS = new Set<LuxoModelId>([
-  'gemini-4-hydrogen',
+  'gemini-4-argon',
   'gemini-4-carbon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
   'gemini-3-1-flash-lite',
   'gemini-flash-latest',
   'gemini-3-8-flash',
@@ -253,14 +269,14 @@ const GOOGLE_SPEC_MAP: Record<
 > = {
   'gemini-4-argon': { upstream: 'gemini-4-argon', maxIn: 2000000, maxOut: 16384, daily: 250000 },
   'gemini-4-hydrogen': { upstream: 'gemini-4-hydrogen', maxIn: 2000000, maxOut: 16384, daily: 400000 },
-  'gemini-4-carbon': { upstream: 'gemini-4-hydrogen', maxIn: 2000000, maxOut: 16384, daily: 400000 },
+  'gemini-4-carbon': { upstream: 'gemini-4-carbon', maxIn: 2000000, maxOut: 16384, daily: 400000 },
   'gemini-4-neon': { upstream: 'gemini-4-neon', maxIn: 1000000, maxOut: 16384, daily: 350000 },
   'gemini-4-ultra': { upstream: 'gemini-4-argon', maxIn: 2000000, maxOut: 16384, daily: 250000 },
-  'gemini-4-pro-code': { upstream: 'gemini-4-argon', maxIn: 2000000, maxOut: 16384, daily: 300000 },
-  'gemini-3-8-pro': { upstream: 'gemini-2.5-pro', maxIn: 2000000, maxOut: 16384, daily: 300000 },
-  'gemini-3-8-flash': { upstream: 'gemini-4-hydrogen', maxIn: 1000000, maxOut: 8192, daily: 600000 },
-  'gemini-3-8-live-think': { upstream: 'gemini-4-hydrogen', maxIn: 1000000, maxOut: 8192, daily: 500000 },
-  'gemini-3-1-pro': { upstream: 'gemini-2.5-pro', maxIn: 2000000, maxOut: 16384, daily: 300000 },
+  'gemini-4-pro-code': { upstream: 'gemini-4-carbon', maxIn: 2000000, maxOut: 16384, daily: 300000 },
+  'gemini-3-8-pro': { upstream: 'gemini-3.1-pro-preview', maxIn: 2000000, maxOut: 16384, daily: 300000 },
+  'gemini-3-8-flash': { upstream: 'gemini-3.8-flash', maxIn: 1000000, maxOut: 8192, daily: 600000 },
+  'gemini-3-8-live-think': { upstream: 'gemini-3.8-flash', maxIn: 1000000, maxOut: 8192, daily: 500000 },
+  'gemini-3-1-pro': { upstream: 'gemini-3.1-pro-preview', maxIn: 2000000, maxOut: 16384, daily: 300000 },
   'gemini-3-1-flash-lite': { upstream: 'gemini-3.1-flash-lite', maxIn: 1000000, maxOut: 8192, daily: 1000000 },
   'gemini-flash-latest': { upstream: 'gemini-flash-latest', maxIn: 1000000, maxOut: 8192, daily: 800000 },
   'gemini-omni-flash': { upstream: 'gemini-omni-1.2-flash', maxIn: 1000000, maxOut: 8192, daily: 350000 },
@@ -268,8 +284,8 @@ const GOOGLE_SPEC_MAP: Record<
   'deep-research-agent': { upstream: 'deep-research-preview-04-2026', maxIn: 1000000, maxOut: 16384, daily: 200000 },
   'deep-research-max': { upstream: 'deep-research-max-preview-04-2026', maxIn: 2000000, maxOut: 16384, daily: 150000 },
   'gemini-transcribe': { upstream: 'gemini-3.5-transcribe', maxIn: 1000000, maxOut: 8192, daily: 500000 },
-  'gemma-open-27b': { upstream: 'gemini-3.1-flash-lite', maxIn: 128000, maxOut: 8192, daily: 800000 },
-  'gemma-3-12b': { upstream: 'gemini-3.1-flash-lite', maxIn: 128000, maxOut: 8192, daily: 1000000 },
+  'gemma-open-27b': { upstream: 'gemma-4-26b-a4b-it', maxIn: 128000, maxOut: 8192, daily: 800000 },
+  'gemma-3-12b': { upstream: 'gemma-4-31b-it', maxIn: 128000, maxOut: 8192, daily: 1000000 },
 };
 
 export function getModelTokenSpec(modelId: LuxoModelId): ModelTokenSpec {

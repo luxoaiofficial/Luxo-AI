@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -25,10 +25,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CatalogModelEntry,
   CinematicMotionParams,
   GeneratedVisual,
   ImageResolutionSize,
-  NanoBananaModelId,
   NanoLensPresetId,
   VideoDurationOption,
   VideoResolutionSize,
@@ -60,6 +60,7 @@ interface ImagesStudioViewProps {
   onDeleteVisual: (id: string) => void;
   onSendToChat: (prompt: string, imageUrl?: string, videoUrl?: string) => void;
   initialTab?: 'image' | 'video';
+  catalogModels?: CatalogModelEntry[];
 }
 
 const IMAGE_STYLES = [
@@ -313,6 +314,7 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
   onDeleteVisual,
   onSendToChat,
   initialTab = 'image',
+  catalogModels = [],
 }) => {
   const [studioTab, setStudioTab] = useState<'image' | 'video'>(initialTab);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'image' | 'video'>(
@@ -331,9 +333,10 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
   const [prompt, setPrompt] = useState('');
   const [selectedStyle, setSelectedStyle] = useState('Sinematik');
 
-  // Nano Banana Image Controls
-  const [selectedImageModel, setSelectedImageModel] =
-    useState<NanoBananaModelId>('gemini-nano-banana-2.1');
+  // Nano Banana & FreeLLM Image Controls
+  const [selectedImageModel, setSelectedImageModel] = useState<string>(
+    'gemini-nano-banana-2.1'
+  );
   const [imageAspectRatio, setImageAspectRatio] =
     useState<VisualAspectRatio>('1:1');
   const [imageResolution, setImageResolution] =
@@ -388,13 +391,28 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
   const refFileInput = useRef<HTMLInputElement | null>(null);
   const secondaryRefFileInput = useRef<HTMLInputElement | null>(null);
 
+  const freeLlmImageModels = useMemo(() => {
+    return catalogModels
+      .filter((m) => m.providerId === 'freellm' && m.enabled !== false && m.executable)
+      .sort((a, b) => {
+        const aImg = a.capabilities.includes('Image') ? 0 : a.capabilities.includes('Vision') ? 1 : 2;
+        const bImg = b.capabilities.includes('Image') ? 0 : b.capabilities.includes('Vision') ? 1 : 2;
+        return aImg - bImg;
+      });
+  }, [catalogModels]);
+
+  const activeFreeLlmImageModel = freeLlmImageModels.find(
+    (m) => m.id === selectedImageModel
+  );
+  const isFreeLlmImageSelected = selectedImageModel.startsWith('freellm:');
+
   const activeNanoModel =
     NANO_BANANA_MODELS.find((m) => m.id === selectedImageModel) ||
     NANO_BANANA_MODELS[0];
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2800);
+    setTimeout(() => setToast(null), 3200);
   };
 
   const handleToggleHighFidelity = () => {
@@ -517,9 +535,14 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
           style: selectedStyle,
           aspectRatio: imageAspectRatio,
           imageModel: selectedImageModel,
-          imageSize: activeNanoModel.supports4K ? imageResolution : '1K',
+          imageSize:
+            !isFreeLlmImageSelected && activeNanoModel.supports4K
+              ? imageResolution
+              : '1K',
           useGoogleSearch:
-            activeNanoModel.supportsSearchGrounding && useGoogleSearch,
+            !isFreeLlmImageSelected &&
+            activeNanoModel.supportsSearchGrounding &&
+            useGoogleSearch,
           enhancePrompt: true,
           lensPreset: selectedLensPreset,
           negativePrompt: negativePrompt.trim() || undefined,
@@ -530,10 +553,26 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
         }),
       });
 
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        throw new Error(
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : `HTTP ${response.status}`
+        );
       }
-      const data = await response.json();
+
+      const resolvedUrl =
+        typeof data.dataUrl === 'string' && data.dataUrl.trim()
+          ? data.dataUrl
+          : typeof data.imageUrl === 'string' && data.imageUrl.trim()
+          ? data.imageUrl
+          : '';
+
+      if (isFreeLlmImageSelected && !resolvedUrl) {
+        throw new Error('Seçilen FreeLLM modeli görsel çıktısı döndürmedi.');
+      }
+
       const created: GeneratedVisual = {
         id: data.id || `vis-${Date.now()}`,
         mediaType: 'image',
@@ -542,17 +581,22 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
         style: selectedStyle,
         aspectRatio: data.aspectRatio || imageAspectRatio,
         dataUrl:
-          data.dataUrl ||
+          resolvedUrl ||
           generateProceduralArtwork(
             targetPrompt,
             selectedStyle,
             imageAspectRatio
           ),
-        engineLabel: data.engineLabel || activeNanoModel.name,
-        modelUsed: data.modelUsed || selectedImageModel,
+        engineLabel:
+          data.engineLabel ||
+          activeFreeLlmImageModel?.name ||
+          activeNanoModel.name,
+        modelUsed: data.modelUsed || data.modelId || selectedImageModel,
         resolution:
           data.resolution ||
-          (activeNanoModel.supports4K ? imageResolution : '1K'),
+          (!isFreeLlmImageSelected && activeNanoModel.supports4K
+            ? imageResolution
+            : '1K'),
         lensPreset: selectedLensPreset,
         negativePrompt: negativePrompt.trim() || undefined,
         createdAt: Date.now(),
@@ -560,7 +604,15 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
       onCreateVisual(created);
       if (!customPrompt) setPrompt('');
       showToast(`${created.engineLabel} ile görsel üretildi!`);
-    } catch {
+    } catch (err) {
+      if (isFreeLlmImageSelected) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'FreeLLM görsel üretimi başarısız oldu.'
+        );
+        return;
+      }
       const fallbackUrl = generateProceduralArtwork(
         targetPrompt,
         selectedStyle,
@@ -955,6 +1007,41 @@ export const ImagesStudioView: React.FC<ImagesStudioViewProps> = ({
                 );
               })}
             </div>
+
+            {freeLlmImageModels.length > 0 && (
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#1c1d22] border border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/logos/freellm.svg"
+                    alt="FreeLLM Görsel Motoru"
+                    className="w-6 h-6 rounded-md shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                      FreeLLM Görsel &amp; Çok Modlu Modeller ({freeLlmImageModels.length})
+                    </div>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                      OpenAI uyumlu /v1/images/generations veya çok modlu çıktı destekleyen FreeLLM motorunu seçin.
+                    </p>
+                  </div>
+                </div>
+                <select
+                  aria-label="FreeLLM Görsel Modeli Seç"
+                  value={isFreeLlmImageSelected ? selectedImageModel : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedImageModel(e.target.value);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-hidden cursor-pointer sm:max-w-[260px]"
+                >
+                  <option value="">FreeLLM Modeli Seç...</option>
+                  {freeLlmImageModels.map((fm) => (
+                    <option key={fm.id} value={fm.id}>
+                      {fm.name} ({fm.capabilities.slice(0, 2).join(' · ')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Resolution, Standard + Panoramic Aspect Ratio & Grounding Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-white dark:bg-[#1c1d22] border border-neutral-200 dark:border-neutral-800">

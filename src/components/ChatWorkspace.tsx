@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
+  AppWindow,
   ArrowLeftRight,
   ArrowRight,
-  Bell,
+  ArrowUp,
   Bookmark,
   Bot,
   Brain,
+  Bug,
   Check,
   ChevronDown,
   ChevronRight,
   Cloud,
+  Code2,
   Columns2,
   Copy,
   Database,
@@ -22,18 +26,20 @@ import {
   Globe,
   Image as ImageIcon,
   Key,
-  Lock,
+  LayoutGrid,
+  MessageCircle,
+  MessageSquarePlus,
   Mic,
   Moon,
   PanelLeft,
   PanelRight,
   Paperclip,
   PenLine,
+  PlaySquare,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  Send,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
@@ -42,9 +48,11 @@ import {
   ThumbsDown,
   ThumbsUp,
   Trophy,
+  Type,
   Video,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   AdaptiveSiteSuggestion,
@@ -54,6 +62,7 @@ import {
   ChatThread,
   DailyModelTokenUsage,
   KnowledgeDocSummary,
+  LastRequestDebugInfo,
   LuxoModelCategory,
   LuxoModelConfig,
   LuxoModelId,
@@ -67,15 +76,11 @@ import {
 import {
   calculateGuestRemainingMessages,
   enhanceUserPrompt,
-  EXTENDED_CATALOG_MODEL_IDS,
-  getSelectableChatModelIds,
   getVoiceOption,
   GUEST_MESSAGE_LIMIT,
-  LUXO_MODEL_CATEGORIES,
   LUXO_MODELS,
   LUXO_VOICES,
   sanitizeLuxoBrand,
-  SYNTHESIS_MODES,
 } from '../utils/luxoLogic';
 import {
   DEFAULT_PROVIDER_STATUS,
@@ -86,10 +91,15 @@ import {
   isModelExecutableWithProviders,
   PROVIDER_META,
 } from '../utils/tokenLimitsEngine';
-import { LuxoLogo, MarkdownContent, ModelBrandAvatar } from './LuxoLogo';
-import { QuickSocialShareButtons } from './SocialShareBar';
-import { ContentRatingAndComments } from './ContentRatingAndComments';
-import { ModelSelectorDropdown } from './ModelSelectorDropdown';
+import {
+  DEFAULT_SYSTEM_INSTRUCTION,
+  getModelById,
+} from '../config/models';
+import { MarkdownContent, ModelBrandAvatar, TheoLogo } from './LuxoLogo';
+import {
+  ModelSelectorDropdown,
+  ModelTestOutcome,
+} from './ModelSelectorDropdown';
 
 interface ChatWorkspaceProps {
   currentChat: ChatThread | null;
@@ -170,9 +180,18 @@ interface ChatWorkspaceProps {
   cloudSyncVisible?: boolean;
   onOpenExtendedCatalog?: () => void;
   onOpenProviderSettings?: () => void;
+  onOpenFullSettings?: () => void;
+  onOpenConnectors?: () => void;
+  onOpenProjects?: () => void;
+  onOpenSettingsSheet?: (tab?: 'general' | 'notifications' | 'connectors') => void;
   showExtendedCatalog?: boolean;
   isCatalogUnlocked?: boolean;
   providerStatus?: ProviderConnectionStatusMap;
+  providerEnvMap?: {
+    GEMINI_API_KEY?: boolean;
+    OPENROUTER_API_KEY?: boolean;
+    UNOROUTER_API_KEY?: boolean;
+  };
   providersLoaded?: boolean;
   tokenOverrides?: Partial<Record<string, ModelTokenLimitOverride>>;
   dailyTokenUsage?: Record<string, DailyModelTokenUsage>;
@@ -193,6 +212,19 @@ interface ChatWorkspaceProps {
   onToggleRightPanel?: () => void;
   isRightPanelOpen?: boolean;
   activeAssistant?: AssistantPersona | null;
+  lastDebugInfo?: LastRequestDebugInfo | null;
+  onUpdateUser?: (partial: Partial<LuxoUser>) => void;
+  onTestModel?: (modelId: string) => Promise<ModelTestOutcome>;
+  onValidateModels?: () => Promise<{
+    providers?: Record<string, { ok: boolean; reason?: string; upstreamCount?: number }>;
+    report?: Array<{
+      id: string;
+      provider: string;
+      existsUpstream: boolean;
+      keyConfigured: boolean;
+      note?: string;
+    }>;
+  } | null>;
   user: LuxoUser;
   isStreaming: boolean;
 }
@@ -244,9 +276,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   cloudSyncVisible = false,
   onOpenExtendedCatalog,
   onOpenProviderSettings,
+  onOpenFullSettings,
+  onOpenConnectors,
+  onOpenProjects,
+  onOpenSettingsSheet,
   showExtendedCatalog = false,
   isCatalogUnlocked = false,
   providerStatus = DEFAULT_PROVIDER_STATUS,
+  providerEnvMap,
   providersLoaded = true,
   tokenOverrides,
   dailyTokenUsage,
@@ -264,34 +301,51 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onToggleRightPanel,
   isRightPanelOpen = false,
   activeAssistant = null,
+  lastDebugInfo = null,
+  onUpdateUser,
+  onTestModel,
+  onValidateModels,
   user,
   isStreaming,
 }) => {
   const [inputText, setInputText] = useState('');
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState('');
-  const [showModelModal, setShowModelModal] = useState(false);
   const [isTokenPopoverOpen, setIsTokenPopoverOpen] = useState(false);
-  const [modelCategoryFilter, setModelCategoryFilter] = useState<
-    'Tümü' | LuxoModelCategory
-  >('Tümü');
-  const [modelSearchQuery, setModelSearchQuery] = useState('');
+  const [isSettingsPopoverOpen, setIsSettingsPopoverOpen] = useState(false);
+  const [isDebugOpen, setIsDebugOpen] = useState(false);
+  const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
+  const [systemDraft, setSystemDraft] = useState<string>(
+    user.customInstructions || DEFAULT_SYSTEM_INSTRUCTION
+  );
+  const [tempDraft, setTempDraft] = useState<number>(
+    typeof user.temperature === 'number' ? user.temperature : 0.7
+  );
+  const [maxTokensDraft, setMaxTokensDraft] = useState<number>(
+    typeof user.maxTokens === 'number' ? user.maxTokens : 4096
+  );
   const [compareMode, setCompareMode] = useState(false);
   const [compareModelA, setCompareModelA] = useState<LuxoModelId>(
     DEFAULT_WORKING_MODEL_ID
   );
-  const [compareModelB, setCompareModelB] =
-    useState<LuxoModelId>('gemini-4-hydrogen');
+  const [compareModelB, setCompareModelB] = useState<LuxoModelId>(
+    DEFAULT_WORKING_MODEL_ID
+  );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
-  const [isRecording, setIsRecording] = useState(false);
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [deepReasoningEnabled, setDeepReasoningEnabled] = useState(false);
-  const [synthesisMode, setSynthesisMode] =
-    useState<SynthesisMode>('standart');
+  const [synthesisMode] = useState<SynthesisMode>('standart');
   const [creationMode, setCreationMode] = useState<ChatCreationMode>('auto');
+  const [workspaceMode, setWorkspaceMode] = useState<'ajan' | 'sohbet'>('sohbet');
+  const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false);
+  const [isModalityMenuOpen, setIsModalityMenuOpen] = useState(false);
+  const [selectedModality, setSelectedModality] = useState<
+    'auto' | 'video' | 'image' | 'web' | 'code' | 'text'
+  >('auto');
+  const [showMorePrompts, setShowMorePrompts] = useState(false);
   const [chatImageRatio, setChatImageRatio] =
     useState<VisualAspectRatio>('16:9');
   const [chatImageStyle, setChatImageStyle] = useState<string>('Fotogerçekçi');
@@ -305,13 +359,56 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
   const tokenPopoverRef = useRef<HTMLDivElement | null>(null);
+  const settingsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const modeDropdownRef = useRef<HTMLDivElement | null>(null);
+  const modalityMenuRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const currentModel: LuxoModelConfig = useMemo(() => {
-    if (LUXO_MODELS[activeModelId]) return LUXO_MODELS[activeModelId];
-    const cat = catalogModels?.find((c) => c.id === activeModelId);
+  const resolveModelConfig = (id?: string): LuxoModelConfig => {
+    const targetId = id || activeModelId;
+    const defined = getModelById(targetId);
+    if (defined) {
+      const configured =
+        defined.provider === 'gemini'
+          ? providerEnvMap?.GEMINI_API_KEY ?? Boolean(providerStatus.google)
+          : defined.provider === 'openrouter'
+            ? providerEnvMap?.OPENROUTER_API_KEY ?? Boolean(providerStatus.openrouter)
+            : providerEnvMap?.UNOROUTER_API_KEY ?? Boolean(providerStatus.unorouter);
+      return {
+        id: defined.id as LuxoModelId,
+        name: defined.label,
+        badge: defined.badge || (defined.freeTier ? 'Free' : 'API'),
+        category: defined.category as LuxoModelCategory,
+        provider: defined.provider as LuxoModelConfig['provider'],
+        sdkBackend: defined.modelId,
+        tagline: defined.description || `${defined.provider} · ${defined.modelId}`,
+        description: defined.description || '',
+        speed: defined.isReasoning ? 'Muhakeme' : 'Hızlı',
+        isLocked: !configured,
+        accentColor:
+          defined.provider === 'gemini'
+            ? '#10b981'
+            : defined.provider === 'openrouter'
+              ? '#6366f1'
+              : '#f59e0b',
+        thinkingLevel: defined.isReasoning ? 'HIGH' : 'MEDIUM',
+        tier: defined.freeTier ? 'free' : 'plus',
+        contextWindow: `${Math.round((defined.contextLength || 128000) / 1000)}K`,
+        allowGuest: true,
+        capabilities: ['Text'],
+        maxInputTokens: defined.contextLength || 128000,
+        maxOutputTokens: defined.defaultMaxTokens || 4096,
+        defaultDailyTokenLimit: 400000,
+        systemInstruction: '',
+      };
+    }
+    if (LUXO_MODELS[targetId as LuxoModelId]) {
+      return LUXO_MODELS[targetId as LuxoModelId];
+    }
+    const cat = catalogModels?.find((c) => c.id === targetId);
     if (cat) {
       return {
         id: cat.id as LuxoModelId,
@@ -341,7 +438,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       };
     }
     return LUXO_MODELS[DEFAULT_WORKING_MODEL_ID];
-  }, [activeModelId, catalogModels]);
+  };
+
+  const currentModel: LuxoModelConfig = useMemo(
+    () => resolveModelConfig(activeModelId),
+    [activeModelId, catalogModels, providerEnvMap, providerStatus]
+  );
+
+  const isReasoningCurrentModel = Boolean(getModelById(currentModel.id)?.isReasoning);
 
   const currentLimits = getEffectiveModelTokenLimits(
     currentModel.id,
@@ -396,20 +500,58 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const messages = currentChat?.messages || [];
   const guestRemaining = calculateGuestRemainingMessages(user);
   const isGuestLimitReached = user.isGuest && guestRemaining <= 0;
-  const selectableModelIds = getSelectableChatModelIds(
-    activeModelId,
-    showExtendedCatalog
-  );
-  const totalModelCount = selectableModelIds.length;
-  const accessibleModelIds = selectableModelIds.filter(
-    (id) =>
-      isModelExecutableWithProviders(
-        id,
-        providerStatus,
-        user,
-        LUXO_MODELS[id]?.allowGuest !== false
-      ).unlocked
-  );
+
+  const verifiedChatModels = useMemo(() => {
+    const raw = (catalogModels || []).filter((m) => {
+      if (!m.executable || m.enabled === false) return false;
+      if (zeroCostEnabled && !m.zeroCostAllowed) return false;
+      const caps = m.capabilities || [];
+      if (
+        caps.length > 0 &&
+        caps.every((c) => c === 'Embedding' || c === 'Audio')
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (raw.length > 0) return raw;
+    const fallback = LUXO_MODELS[DEFAULT_WORKING_MODEL_ID];
+    return [
+      {
+        id: DEFAULT_WORKING_MODEL_ID,
+        name: fallback?.name || 'Gemini 3.1 Flash-Lite',
+        providerId: 'google',
+        providerLabel: 'Google Gemini',
+        adapter: 'google',
+        category: 'Google Gemini',
+        tier: 'free' as const,
+        pricingStatus: 'FREE_TIER' as const,
+        zeroCostAllowed: true,
+        zeroCostReason: 'Ücretsiz katman',
+        executable: true,
+        enabled: true,
+        contextLength: fallback?.maxInputTokens || 1000000,
+        maxOutputTokens: fallback?.maxOutputTokens || 8192,
+        capabilities: fallback?.capabilities || ['chat'],
+        description: fallback?.description || '',
+        logoPath: fallback?.logoUrl || '/logos/gemini.svg',
+        accentColor: fallback?.accentColor || '#10b981',
+      },
+    ];
+  }, [catalogModels, zeroCostEnabled]);
+
+  useEffect(() => {
+    if (verifiedChatModels.length === 0) return;
+    if (!verifiedChatModels.some((m) => m.id === compareModelA)) {
+      setCompareModelA(verifiedChatModels[0].id as LuxoModelId);
+    }
+    if (!verifiedChatModels.some((m) => m.id === compareModelB)) {
+      setCompareModelB(
+        (verifiedChatModels[1]?.id || verifiedChatModels[0].id) as LuxoModelId
+      );
+    }
+  }, [verifiedChatModels, compareModelA, compareModelB]);
+
   const anyComparisonInThread = messages.some(
     (m) => Array.isArray(m.comparisonResponses) && m.comparisonResponses.length >= 2
   );
@@ -431,7 +573,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [externalCompareRequest]);
 
   useEffect(() => {
-    if (!isToolsMenuOpen && !isTokenPopoverOpen) return;
+    if (isSettingsPopoverOpen) {
+      setSystemDraft(
+        user.customInstructions || DEFAULT_SYSTEM_INSTRUCTION
+      );
+      setTempDraft(
+        typeof user.temperature === 'number' ? user.temperature : 0.7
+      );
+      setMaxTokensDraft(
+        typeof user.maxTokens === 'number' ? user.maxTokens : 4096
+      );
+    }
+  }, [isSettingsPopoverOpen, user.customInstructions, user.temperature, user.maxTokens]);
+
+  useEffect(() => {
+    if (
+      !isToolsMenuOpen &&
+      !isTokenPopoverOpen &&
+      !isSettingsPopoverOpen &&
+      !isModeDropdownOpen &&
+      !isModalityMenuOpen
+    ) {
+      return;
+    }
     const handlePointerDown = (ev: MouseEvent) => {
       if (
         isToolsMenuOpen &&
@@ -447,11 +611,35 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       ) {
         setIsTokenPopoverOpen(false);
       }
+      if (
+        isSettingsPopoverOpen &&
+        settingsPopoverRef.current &&
+        !settingsPopoverRef.current.contains(ev.target as Node)
+      ) {
+        setIsSettingsPopoverOpen(false);
+      }
+      if (
+        isModeDropdownOpen &&
+        modeDropdownRef.current &&
+        !modeDropdownRef.current.contains(ev.target as Node)
+      ) {
+        setIsModeDropdownOpen(false);
+      }
+      if (
+        isModalityMenuOpen &&
+        modalityMenuRef.current &&
+        !modalityMenuRef.current.contains(ev.target as Node)
+      ) {
+        setIsModalityMenuOpen(false);
+      }
     };
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setIsToolsMenuOpen(false);
         setIsTokenPopoverOpen(false);
+        setIsSettingsPopoverOpen(false);
+        setIsModeDropdownOpen(false);
+        setIsModalityMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -460,7 +648,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isToolsMenuOpen, isTokenPopoverOpen]);
+  }, [
+    isToolsMenuOpen,
+    isTokenPopoverOpen,
+    isSettingsPopoverOpen,
+    isModeDropdownOpen,
+    isModalityMenuOpen,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -490,7 +684,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const data = await res.json();
       if (data.enhancedPrompt) {
         setInputText(sanitizeLuxoBrand(data.enhancedPrompt));
-        showToast('İstem Gemini 4 Argon standardında güçlendirildi.');
+        showToast('İstem Theo AI standardında güçlendirildi.');
       } else {
         setInputText(enhanceUserPrompt(inputText, synthesisMode));
         showToast('İstem yapılandırıldı ve güçlendirildi.');
@@ -723,51 +917,74 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     };
   });
 
-  return (
-    <div className="flex flex-col h-full bg-[#f8fafc] dark:bg-[#0b0d14] text-slate-900 dark:text-slate-100 select-none relative overflow-hidden luxo-ambient-glow">
-      {toastMessage && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold rounded-xl shadow-lg border border-slate-700/40 dark:border-slate-200">
-          {toastMessage}
-        </div>
-      )}
+  const isEmptyState = messages.length === 0;
 
-      <header className="h-13 flex items-center justify-between gap-2 px-3 sm:px-5 bg-white/90 dark:bg-[#0b0d14]/90 backdrop-blur-md z-20 shrink-0 border-b border-slate-200/80 dark:border-slate-800/80 min-w-0">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 sm:flex-initial">
+  return (
+    <div className="flex flex-col h-full bg-[#faf9f5] dark:bg-[#1b1a18] text-[#1b1a18] dark:text-[#f3f2ee] select-none relative overflow-hidden">
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.97 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-[#232220] dark:bg-white text-white dark:text-[#1b1a18] text-xs font-medium rounded-xl shadow-lg border border-stone-700/40 dark:border-stone-200"
+          >
+            {toastMessage}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Top Header: Clean & Minimal in Empty State (Screenshots 195212/195228), Rich Controls in Active Thread */}
+      <header
+        className={`h-12 flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-5 z-20 shrink-0 min-w-0 ${
+          isEmptyState
+            ? 'bg-[#faf9f5] dark:bg-[#1b1a18]'
+            : 'bg-[#faf9f5]/95 dark:bg-[#1b1a18]/95 backdrop-blur-md border-b border-stone-200/80 dark:border-[#2e2d29]'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           <button
             type="button"
             data-testid="header-sidebar-toggle-btn"
             onClick={onOpenSidebar}
-            className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181c2b] flex items-center justify-center text-slate-700 dark:text-slate-200 transition active:scale-95 cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-lg hover:bg-stone-200/70 dark:hover:bg-[#262522] flex items-center justify-center text-stone-600 dark:text-[#b5b1a8] transition active:scale-95 cursor-pointer shrink-0"
             aria-label="Kenar Çubuğunu Aç veya Daralt"
             title="Kenar Çubuğu"
           >
-            <PanelLeft className="w-4.5 h-4.5" />
+            <PanelLeft className="w-5 h-5" />
           </button>
 
-          <div className="min-w-0 flex-1 sm:flex-initial">
-            <ModelSelectorDropdown
-              activeModelId={activeModelId}
-              onSelectModel={onSelectModel}
-              user={user}
-              providerStatus={providerStatus}
-              tokenOverrides={tokenOverrides}
-              dailyTokenUsage={dailyTokenUsage}
-              catalogModels={catalogModels}
-              zeroCostEnabled={zeroCostEnabled}
-              favoriteModelIds={favoriteModelIds}
-              recentModelIds={recentModelIds}
-              onOpenUpgradeModal={onOpenUpgradeModal}
-              onOpenExtendedCatalog={onOpenExtendedCatalog}
-              onOpenProviderSettings={onOpenProviderSettings}
-              showExtendedCatalog={showExtendedCatalog}
-              isCatalogUnlocked={isCatalogUnlocked}
-              compact
-              testIdPrefix="top-model-selector"
-            />
-          </div>
+          {!isEmptyState && (
+            <div className="min-w-0 flex-1 sm:flex-initial">
+              <ModelSelectorDropdown
+                activeModelId={activeModelId}
+                onSelectModel={onSelectModel}
+                user={user}
+                providerStatus={providerStatus}
+                providerEnvMap={providerEnvMap}
+                tokenOverrides={tokenOverrides}
+                dailyTokenUsage={dailyTokenUsage}
+                catalogModels={catalogModels}
+                zeroCostEnabled={zeroCostEnabled}
+                favoriteModelIds={favoriteModelIds}
+                recentModelIds={recentModelIds}
+                onOpenUpgradeModal={onOpenUpgradeModal}
+                onOpenExtendedCatalog={onOpenExtendedCatalog}
+                onOpenProviderSettings={onOpenProviderSettings}
+                onTestModel={onTestModel}
+                onValidateModels={onValidateModels}
+                showExtendedCatalog={showExtendedCatalog}
+                isCatalogUnlocked={isCatalogUnlocked}
+                compact
+                borderless
+                testIdPrefix="top-model-selector"
+              />
+            </div>
+          )}
 
-          {activeAssistant && (
-            <div className="hidden xl:flex items-center gap-1.5 text-xs text-violet-700 dark:text-violet-300 shrink-0 pl-1">
+          {!isEmptyState && activeAssistant && (
+            <div className="hidden xl:flex items-center gap-1.5 text-xs text-stone-600 dark:text-[#b5b1a8] shrink-0 pl-1">
               <Bot className="w-3.5 h-3.5 shrink-0" />
               <span className="font-medium truncate max-w-[130px]">
                 {activeAssistant.name}
@@ -775,8 +992,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </div>
           )}
 
-          {activeProject && (
-            <div className="hidden lg:flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 shrink-0 pl-1">
+          {!isEmptyState && activeProject && (
+            <div className="hidden lg:flex items-center gap-1.5 text-xs text-stone-600 dark:text-[#b5b1a8] shrink-0 pl-1">
               <Folder className="w-3.5 h-3.5 text-emerald-500" />
               <span className="font-medium truncate max-w-[120px]">
                 {activeProject.name}
@@ -784,7 +1001,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={onClearActiveProject}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                className="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer"
                 aria-label="Proje bağlamını kaldır"
               >
                 <X className="w-3.5 h-3.5" />
@@ -794,494 +1011,825 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Inline Token Limit & Daily Quota Popover Trigger */}
-          <div ref={tokenPopoverRef} className="relative">
+          {/* Sistem Talimatı & Parametreler Popover */}
+          <div ref={settingsPopoverRef} className="relative">
             <button
               type="button"
-              data-testid="token-limit-popover-btn"
-              onClick={() => setIsTokenPopoverOpen((prev) => !prev)}
-              aria-expanded={isTokenPopoverOpen}
+              data-testid="chat-ai-settings-btn"
+              onClick={() => setIsSettingsPopoverOpen((prev) => !prev)}
+              aria-expanded={isSettingsPopoverOpen}
               aria-haspopup="dialog"
-              title="Aktif model token sınırı ve günlük kota ayarları"
-              className={`h-9 flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-medium transition cursor-pointer whitespace-nowrap tabular-nums ${
-                dailyQuotaPercent >= 90
-                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                  : 'border-neutral-200/80 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-[#232429] text-neutral-700 dark:text-neutral-200'
+              title="Sistem Talimatı, Sıcaklık ve Maks. Token"
+              className={`h-8 flex items-center gap-1 px-2 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                isSettingsPopoverOpen
+                  ? 'bg-[#2e2d29] text-white border-[#44423d]'
+                  : 'border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] text-stone-700 dark:text-[#d8d5cd]'
               }`}
             >
-              <Gauge className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400 shrink-0" />
-              <span className="hidden md:inline font-mono text-[11px]">
-                {formatTokenCount(currentLimits.maxOutputTokens)} çıktı
-              </span>
-              <span className="text-neutral-300 dark:text-neutral-700 hidden md:inline">
-                ·
-              </span>
-              <span className="font-mono text-[11px]">
-                {formatTokenCount(currentDailyUsage.totalTokens)}/
-                {formatTokenCount(currentLimits.dailyTokenLimit)}
-              </span>
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Ayarlar</span>
             </button>
 
-            {isTokenPopoverOpen && (
-              <div
-                role="dialog"
-                aria-label="Model Token Limitleri ve Günlük Kota"
-                data-testid="token-limit-popover"
-                className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto top-14 sm:top-full sm:mt-2 z-50 sm:w-[340px] bg-white dark:bg-[#191a1e] border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-xl p-4 space-y-4 text-left"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-neutral-900 dark:text-white truncate">
-                      {currentModel.name} · Token Sınırları
+            <AnimatePresence>
+              {isSettingsPopoverOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  role="dialog"
+                  aria-label="Sistem Talimatı ve Model Parametreleri"
+                  data-testid="chat-ai-settings-popover"
+                  className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto top-14 sm:top-full sm:mt-2 z-50 sm:w-[360px] bg-white dark:bg-[#232220] border border-stone-200 dark:border-[#383631] rounded-2xl shadow-xl p-4 space-y-3.5 text-left origin-top-right max-h-[82vh] overflow-y-auto"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#1b1a18] dark:text-[#f3f2ee]">
+                      Sistem Talimatı &amp; Parametreler
                     </div>
-                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 tabular-nums">
-                      {PROVIDER_META[currentModel.provider]?.shortLabel} · Bağlam:{' '}
-                      {formatTokenCount(currentLimits.maxInputTokens)} ·{' '}
-                      {currentAvailability.reasonLabelTr}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsSettingsPopoverOpen(false)}
+                      aria-label="Ayarları kapat"
+                      className="w-6 h-6 rounded-lg flex items-center justify-center text-stone-400 hover:text-stone-800 dark:hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsTokenPopoverOpen(false)}
-                    aria-label="Token limit penceresini kapat"
-                    className="w-6 h-6 rounded-lg flex items-center justify-center text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer shrink-0"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
 
-                {/* Daily Quota Bar */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium text-neutral-600 dark:text-neutral-300">
-                      Bugünkü Tüketim
-                    </span>
-                    <span className="font-mono font-semibold text-neutral-900 dark:text-white tabular-nums">
-                      {currentDailyUsage.totalTokens.toLocaleString('tr-TR')} /{' '}
-                      {currentLimits.dailyTokenLimit.toLocaleString('tr-TR')} tok
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        dailyQuotaPercent >= 90
-                          ? 'bg-amber-500'
-                          : 'bg-neutral-900 dark:bg-white'
-                      }`}
-                      style={{ width: `${dailyQuotaPercent}%` }}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label
+                        htmlFor="ai-system-instruction-input"
+                        className="font-medium text-stone-700 dark:text-[#d8d5cd]"
+                      >
+                        Sistem Talimatı (System Prompt)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSystemDraft(DEFAULT_SYSTEM_INSTRUCTION)}
+                        className="text-[10px] text-stone-500 hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                      >
+                        Varsayılana Dön
+                      </button>
+                    </div>
+                    <textarea
+                      id="ai-system-instruction-input"
+                      data-testid="ai-system-instruction-input"
+                      rows={4}
+                      value={systemDraft}
+                      onChange={(e) => setSystemDraft(e.target.value)}
+                      placeholder="Modelin rolü ve yanıt kuralları..."
+                      className="w-full p-2.5 rounded-xl bg-stone-50 dark:bg-[#1b1a18] border border-stone-200 dark:border-[#34322e] text-xs text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden resize-y select-text"
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-neutral-400 tabular-nums">
-                    <span>{currentDailyUsage.requestCount} istek</span>
-                    <span>
-                      ↓ {formatTokenCount(currentDailyUsage.inputTokens)} · ↑{' '}
-                      {formatTokenCount(currentDailyUsage.outputTokens)}
-                    </span>
-                  </div>
-                </div>
 
-                {/* Max Output Tokens Slider */}
-                <div className="space-y-1.5 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label
-                      htmlFor="popover-max-output-range"
-                      className="font-medium text-neutral-700 dark:text-neutral-200"
-                    >
-                      Yanıt Başına Maks. Çıktı
-                    </label>
-                    <span className="font-mono font-semibold text-neutral-900 dark:text-white tabular-nums">
-                      {currentLimits.maxOutputTokens.toLocaleString('tr-TR')} tok
-                    </span>
+                  <div className="space-y-1.5 pt-1 border-t border-stone-100 dark:border-[#34322e]">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label
+                        htmlFor="ai-temperature-range"
+                        className="font-medium text-stone-700 dark:text-[#d8d5cd]"
+                      >
+                        Sıcaklık (Temperature)
+                      </label>
+                      <span className="font-mono font-semibold tabular-nums text-[#1b1a18] dark:text-[#f3f2ee]">
+                        {tempDraft.toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      id="ai-temperature-range"
+                      data-testid="ai-temperature-slider"
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      value={tempDraft}
+                      onChange={(e) => setTempDraft(Number(e.target.value))}
+                      className="w-full accent-[#1b1a18] dark:accent-[#f3f2ee] cursor-pointer"
+                    />
+                    {isReasoningCurrentModel && (
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                        Not: Akıl yürütme modelleri (R1 / Reasoner) desteklemediğinde sıcaklık parametresi otomatik atlanır.
+                      </p>
+                    )}
                   </div>
-                  <input
-                    id="popover-max-output-range"
-                    data-testid="token-max-output-slider"
-                    type="range"
-                    min={512}
-                    max={currentLimits.hardMaxOutputTokens}
-                    step={256}
-                    value={currentLimits.maxOutputTokens}
-                    onChange={(e) =>
-                      onUpdateModelTokenOverride?.(currentModel.id, {
-                        maxOutputTokens: Number(e.target.value),
-                        dailyTokenLimit: currentLimits.dailyTokenLimit,
-                      })
-                    }
-                    className="w-full accent-neutral-900 dark:accent-white cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-neutral-400 font-mono tabular-nums">
-                    <span>512</span>
-                    <span>{formatTokenCount(currentLimits.hardMaxOutputTokens)}</span>
-                  </div>
-                </div>
 
-                {/* Daily Quota Slider */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label
-                      htmlFor="popover-daily-quota-range"
-                      className="font-medium text-neutral-700 dark:text-neutral-200"
-                    >
-                      Günlük Token Kotası
-                    </label>
-                    <span className="font-mono font-semibold text-neutral-900 dark:text-white tabular-nums">
-                      {formatTokenCount(currentLimits.dailyTokenLimit)} tok
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <label
+                        htmlFor="ai-max-tokens-range"
+                        className="font-medium text-stone-700 dark:text-[#d8d5cd]"
+                      >
+                        Maksimum Çıktı (maxTokens)
+                      </label>
+                      <span className="font-mono font-semibold tabular-nums text-[#1b1a18] dark:text-[#f3f2ee]">
+                        {maxTokensDraft.toLocaleString('tr-TR')} tok
+                      </span>
+                    </div>
+                    <input
+                      id="ai-max-tokens-range"
+                      data-testid="ai-max-tokens-slider"
+                      type="range"
+                      min={256}
+                      max={16384}
+                      step={256}
+                      value={maxTokensDraft}
+                      onChange={(e) => setMaxTokensDraft(Number(e.target.value))}
+                      className="w-full accent-[#1b1a18] dark:accent-[#f3f2ee] cursor-pointer"
+                    />
                   </div>
-                  <input
-                    id="popover-daily-quota-range"
-                    data-testid="token-daily-quota-slider"
-                    type="range"
-                    min={10000}
-                    max={2000000}
-                    step={10000}
-                    value={currentLimits.dailyTokenLimit}
-                    onChange={(e) =>
-                      onUpdateModelTokenOverride?.(currentModel.id, {
-                        maxOutputTokens: currentLimits.maxOutputTokens,
-                        dailyTokenLimit: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-neutral-900 dark:accent-white cursor-pointer"
-                  />
-                </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                  <button
-                    type="button"
-                    data-testid="token-limit-reset-btn"
-                    onClick={() => {
-                      onResetModelTokenOverride?.(currentModel.id);
-                      showToast('Model token sınırları varsayılana sıfırlandı.');
-                    }}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Varsayılana Sıfırla</span>
-                  </button>
-                </div>
-              </div>
-            )}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-[#34322e]">
+                    {onOpenFullSettings ? (
+                      <button
+                        type="button"
+                        data-testid="chat-open-full-settings-btn"
+                        onClick={() => {
+                          setIsSettingsPopoverOpen(false);
+                          onOpenFullSettings();
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-[#2c2b28] hover:bg-stone-200 dark:hover:bg-[#383632] text-[11px] font-semibold text-stone-800 dark:text-stone-100 cursor-pointer"
+                      >
+                        Tüm Luxo AI Ayarları →
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsSettingsPopoverOpen(false)}
+                        className="px-3 py-1.5 rounded-lg border border-stone-200 dark:border-[#383631] text-xs font-medium text-stone-600 dark:text-[#b5b1a8] cursor-pointer"
+                      >
+                        Kapat
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="ai-settings-save-btn"
+                        onClick={() => {
+                          onUpdateUser?.({
+                            customInstructions: systemDraft,
+                            temperature: tempDraft,
+                            maxTokens: maxTokensDraft,
+                          });
+                          setIsSettingsPopoverOpen(false);
+                          showToast('Sistem talimatı ve model parametreleri kaydedildi.');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] hover:opacity-90 text-xs font-semibold cursor-pointer"
+                      >
+                        Uygula
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          {onOpenCommandPalette && (
-            <button
-              type="button"
-              data-testid="header-search-btn"
-              onClick={onOpenCommandPalette}
-              aria-label="Hızlı Model ve Komut Arama"
-              title="Hızlı Arama (Ctrl+K)"
-              className="hidden sm:flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 hover:bg-neutral-100 dark:hover:bg-[#232429] text-neutral-600 dark:text-neutral-300 text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline font-mono text-[11px]">⌘K</span>
-            </button>
-          )}
-          {messages.length > 0 && (
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                data-testid="export-chat-pdf-btn"
-                disabled={isExportingPdf}
-                onClick={() => void handleExportPdf()}
-                className="h-9 flex items-center gap-1 px-2.5 rounded-xl border border-violet-500/30 bg-violet-600/15 hover:bg-violet-600/25 disabled:opacity-60 text-violet-700 dark:text-violet-200 transition cursor-pointer shrink-0 text-[11px] font-semibold"
-                aria-label="Sohbeti PDF Olarak Dışa Aktar"
-                title="Formatlı PDF Belgesi Olarak İndir"
-              >
-                <FileDown className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">
-                  {isExportingPdf ? 'Hazır...' : 'PDF'}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="export-chat-btn"
-                onClick={() => handleExportChat('txt')}
-                className="hidden md:flex h-9 items-center gap-1 px-2.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#232429] transition cursor-pointer shrink-0 text-[11px] font-medium"
-                aria-label="Export Chat"
-                title="Metin dosyası olarak indir (.txt)"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>TXT</span>
-              </button>
-            </div>
-          )}
-          {onToggleTheme && (
-            <button
-              type="button"
-              data-testid="header-theme-toggle-btn"
-              onClick={onToggleTheme}
-              aria-label={isDarkTheme ? 'Açık Temaya Geç' : 'Koyu Temaya Geç'}
-              title={isDarkTheme ? 'Açık Tema' : 'Koyu Tema'}
-              className="w-9 h-9 rounded-xl hover:bg-neutral-100 dark:hover:bg-[#232429] flex items-center justify-center text-neutral-600 dark:text-neutral-300 transition cursor-pointer shrink-0"
-            >
-              {isDarkTheme ? (
-                <Sun className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Moon className="w-4 h-4" />
-              )}
-            </button>
-          )}
+          {/* Key-free Debug Toggle */}
           <button
             type="button"
-            onClick={onOpenNewChat}
-            className="hidden sm:flex w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-[#181c2b] items-center justify-center text-slate-600 dark:text-slate-300 transition cursor-pointer shrink-0"
-            aria-label="Yeni Sohbet"
-            title="Yeni Sohbet"
+            data-testid="chat-debug-toggle-btn"
+            onClick={() => setIsDebugOpen((prev) => !prev)}
+            aria-expanded={isDebugOpen}
+            title="Son İstek Tanılama ve Debug Bilgileri"
+            className={`h-8 flex items-center gap-1 px-2 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
+              isDebugOpen
+                ? 'bg-[#2e2d29] text-white border-[#44423d]'
+                : 'border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] text-stone-700 dark:text-[#d8d5cd]'
+            }`}
           >
-            <RefreshCw className="w-4 h-4" />
+            <Bug className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Debug</span>
           </button>
-          {onToggleRightPanel && (
-            <button
-              type="button"
-              data-testid="chat-right-panel-toggle-btn"
-              onClick={onToggleRightPanel}
-              aria-pressed={isRightPanelOpen}
-              aria-label="Bağlam Panelini Aç veya Kapat"
-              title="Sağ Bağlam Paneli"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 ${
-                isRightPanelOpen
-                  ? 'bg-violet-600/12 text-violet-600 dark:text-violet-400 border border-violet-500/30'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181c2b]'
-              }`}
-            >
-              <PanelRight className="w-4 h-4" />
-            </button>
+
+          {isEmptyState ? (
+            workspaceMode === 'ajan' ? (
+              <button
+                type="button"
+                data-testid="empty-header-projects-btn"
+                onClick={() =>
+                  onOpenProjects
+                    ? onOpenProjects()
+                    : onOpenSettingsSheet?.('connectors')
+                }
+                aria-label="Projeler"
+                title="Projeler"
+                className="w-9 h-9 rounded-lg hover:bg-stone-200/70 dark:hover:bg-[#262522] flex items-center justify-center text-stone-600 dark:text-[#8f8b82] hover:text-stone-900 dark:hover:text-[#f3f2ee] transition cursor-pointer shrink-0"
+              >
+                <Folder className="w-5 h-5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="empty-header-newchat-btn"
+                onClick={onOpenNewChat}
+                aria-label="Yeni Sohbet"
+                title="Yeni Sohbet"
+                className="w-9 h-9 rounded-lg hover:bg-stone-200/70 dark:hover:bg-[#262522] flex items-center justify-center text-stone-600 dark:text-[#d8d5cd] hover:text-stone-900 dark:hover:text-white transition cursor-pointer shrink-0"
+              >
+                <MessageSquarePlus className="w-5 h-5" />
+              </button>
+            )
+          ) : (
+            <>
+              <div ref={tokenPopoverRef} className="relative hidden md:block">
+                <button
+                  type="button"
+                  data-testid="token-limit-popover-btn"
+                  onClick={() => setIsTokenPopoverOpen((prev) => !prev)}
+                  aria-expanded={isTokenPopoverOpen}
+                  aria-haspopup="dialog"
+                  title="Aktif model token sınırı ve günlük kota ayarları"
+                  className={`h-8 flex items-center gap-1.5 px-2.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap tabular-nums ${
+                    dailyQuotaPercent >= 90
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] text-stone-700 dark:text-[#d8d5cd]'
+                  }`}
+                >
+                  <Gauge className="w-3.5 h-3.5 text-stone-500 dark:text-[#9b978e] shrink-0" />
+                  <span className="hidden md:inline font-mono text-[11px]">
+                    {formatTokenCount(currentLimits.maxOutputTokens)} çıktı
+                  </span>
+                  <span className="text-stone-300 dark:text-[#44423d] hidden md:inline">
+                    ·
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    {formatTokenCount(currentDailyUsage.totalTokens)}/
+                    {formatTokenCount(currentLimits.dailyTokenLimit)}
+                  </span>
+                </button>
+
+                <AnimatePresence>
+                  {isTokenPopoverOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      role="dialog"
+                      aria-label="Model Token Limitleri ve Günlük Kota"
+                      data-testid="token-limit-popover"
+                      className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto top-14 sm:top-full sm:mt-2 z-50 sm:w-[340px] bg-white dark:bg-[#232220] border border-stone-200 dark:border-[#383631] rounded-2xl shadow-xl p-4 space-y-4 text-left origin-top-right"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#1b1a18] dark:text-[#f3f2ee] truncate">
+                            {currentModel.name} · Token Sınırları
+                          </div>
+                          <div className="text-[11px] text-stone-500 dark:text-[#9b978e] mt-0.5 tabular-nums">
+                            {PROVIDER_META[currentModel.provider]?.shortLabel || currentModel.provider} · Bağlam:{' '}
+                            {formatTokenCount(currentLimits.maxInputTokens)} ·{' '}
+                            {currentAvailability.reasonLabelTr}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsTokenPopoverOpen(false)}
+                          aria-label="Token limit penceresini kapat"
+                          className="w-6 h-6 rounded-lg flex items-center justify-center text-stone-400 hover:text-stone-800 dark:hover:text-white cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-stone-600 dark:text-[#c7c3ba]">
+                            Bugünkü Tüketim
+                          </span>
+                          <span className="font-mono font-semibold text-[#1b1a18] dark:text-[#f3f2ee] tabular-nums">
+                            {currentDailyUsage.totalTokens.toLocaleString('tr-TR')} /{' '}
+                            {currentLimits.dailyTokenLimit.toLocaleString('tr-TR')} tok
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-stone-100 dark:bg-[#2f2e2b] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              dailyQuotaPercent >= 90
+                                ? 'bg-amber-500'
+                                : 'bg-[#1b1a18] dark:bg-[#f3f2ee]'
+                            }`}
+                            style={{ width: `${dailyQuotaPercent}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] text-stone-400 tabular-nums">
+                          <span>{currentDailyUsage.requestCount} istek</span>
+                          <span>
+                            ↓ {formatTokenCount(currentDailyUsage.inputTokens)} · ↑{' '}
+                            {formatTokenCount(currentDailyUsage.outputTokens)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 pt-2 border-t border-stone-100 dark:border-[#34322e]">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <label
+                            htmlFor="popover-max-output-range"
+                            className="font-medium text-stone-700 dark:text-[#d8d5cd]"
+                          >
+                            Yanıt Başına Maks. Çıktı
+                          </label>
+                          <span className="font-mono font-semibold text-[#1b1a18] dark:text-[#f3f2ee] tabular-nums">
+                            {currentLimits.maxOutputTokens.toLocaleString('tr-TR')} tok
+                          </span>
+                        </div>
+                        <input
+                          id="popover-max-output-range"
+                          data-testid="token-max-output-slider"
+                          type="range"
+                          min={512}
+                          max={currentLimits.hardMaxOutputTokens}
+                          step={256}
+                          value={currentLimits.maxOutputTokens}
+                          onChange={(e) =>
+                            onUpdateModelTokenOverride?.(currentModel.id, {
+                              maxOutputTokens: Number(e.target.value),
+                              dailyTokenLimit: currentLimits.dailyTokenLimit,
+                            })
+                          }
+                          className="w-full accent-[#1b1a18] dark:accent-[#f3f2ee] cursor-pointer"
+                        />
+                        <div className="flex justify-between text-[10px] text-stone-400 font-mono tabular-nums">
+                          <span>512</span>
+                          <span>{formatTokenCount(currentLimits.hardMaxOutputTokens)}</span>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <label
+                            htmlFor="popover-daily-quota-range"
+                            className="font-medium text-stone-700 dark:text-[#d8d5cd]"
+                          >
+                            Günlük Token Kotası
+                          </label>
+                          <span className="font-mono font-semibold text-[#1b1a18] dark:text-[#f3f2ee] tabular-nums">
+                            {formatTokenCount(currentLimits.dailyTokenLimit)} tok
+                          </span>
+                        </div>
+                        <input
+                          id="popover-daily-quota-range"
+                          data-testid="token-daily-quota-slider"
+                          type="range"
+                          min={10000}
+                          max={2000000}
+                          step={10000}
+                          value={currentLimits.dailyTokenLimit}
+                          onChange={(e) =>
+                            onUpdateModelTokenOverride?.(currentModel.id, {
+                              maxOutputTokens: currentLimits.maxOutputTokens,
+                              dailyTokenLimit: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[#1b1a18] dark:accent-[#f3f2ee] cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100 dark:border-[#34322e]">
+                        <button
+                          type="button"
+                          data-testid="token-limit-reset-btn"
+                          onClick={() => {
+                            onResetModelTokenOverride?.(currentModel.id);
+                            showToast('Model token sınırları varsayılana sıfırlandı.');
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-500 hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Varsayılana Sıfırla</span>
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {onOpenCommandPalette && (
+                <button
+                  type="button"
+                  data-testid="header-search-btn"
+                  onClick={onOpenCommandPalette}
+                  aria-label="Hızlı Model ve Komut Arama"
+                  title="Hızlı Arama (Ctrl+K)"
+                  className="hidden lg:flex h-8 items-center justify-center gap-1.5 px-2.5 rounded-lg border border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] text-stone-600 dark:text-[#d8d5cd] text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline font-mono text-[11px]">⌘K</span>
+                </button>
+              )}
+
+              <div className="hidden sm:flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid="export-chat-pdf-btn"
+                  disabled={isExportingPdf}
+                  onClick={() => void handleExportPdf()}
+                  className="h-8 flex items-center gap-1 px-2.5 rounded-lg border border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] disabled:opacity-60 text-stone-700 dark:text-[#d8d5cd] transition cursor-pointer shrink-0 text-[11px] font-semibold"
+                  aria-label="Sohbeti PDF Olarak Dışa Aktar"
+                  title="Formatlı PDF Belgesi Olarak İndir"
+                >
+                  <FileDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isExportingPdf ? 'Hazır...' : 'PDF'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-chat-btn"
+                  onClick={() => handleExportChat('txt')}
+                  className="hidden xl:flex h-8 items-center gap-1 px-2.5 rounded-lg border border-stone-200 dark:border-[#34322e] text-stone-700 dark:text-[#d8d5cd] hover:bg-stone-100 dark:hover:bg-[#262522] transition cursor-pointer shrink-0 text-[11px] font-medium"
+                  aria-label="Export Chat"
+                  title="Metin dosyası olarak indir (.txt)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>TXT</span>
+                </button>
+              </div>
+
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  data-testid="header-theme-toggle-btn"
+                  onClick={onToggleTheme}
+                  aria-label={isDarkTheme ? 'Açık Temaya Geç' : 'Koyu Temaya Geç'}
+                  title={isDarkTheme ? 'Açık Tema' : 'Koyu Tema'}
+                  className="hidden sm:flex w-8 h-8 rounded-lg hover:bg-stone-100 dark:hover:bg-[#262522] items-center justify-center text-stone-600 dark:text-[#d8d5cd] transition cursor-pointer shrink-0"
+                >
+                  {isDarkTheme ? (
+                    <Sun className="w-4 h-4 text-amber-400" />
+                  ) : (
+                    <Moon className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onOpenNewChat}
+                className="w-8 h-8 rounded-lg hover:bg-stone-100 dark:hover:bg-[#262522] flex items-center justify-center text-stone-600 dark:text-[#d8d5cd] transition cursor-pointer shrink-0"
+                aria-label="Yeni Sohbet"
+                title="Yeni Sohbet"
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+              </button>
+
+              {onToggleRightPanel && (
+                <button
+                  type="button"
+                  data-testid="chat-right-panel-toggle-btn"
+                  onClick={onToggleRightPanel}
+                  aria-pressed={isRightPanelOpen}
+                  aria-label="Bağlam Panelini Aç veya Kapat"
+                  title="Sağ Bağlam Paneli"
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    isRightPanelOpen
+                      ? 'bg-[#2e2d29] text-white border border-[#44423d]'
+                      : 'text-stone-600 dark:text-[#d8d5cd] hover:bg-stone-100 dark:hover:bg-[#262522]'
+                  }`}
+                >
+                  <PanelRight className="w-4 h-4" />
+                </button>
+              )}
+            </>
           )}
         </div>
       </header>
 
-      {user.isGuest && (
-        <div className="bg-neutral-50 dark:bg-[#1c1d22] border-b border-neutral-200/70 dark:border-neutral-800/80 px-3 sm:px-5 py-1 flex items-center justify-between text-[11px] text-neutral-600 dark:text-neutral-300 shrink-0">
-          <div className="flex items-center gap-1.5 truncate pr-2">
-            <span className="font-medium truncate tabular-nums">
-              {guestRemaining > 0
-                ? `Misafir oturumu · Kalan ${guestRemaining} mesaj`
-                : 'Misafir mesaj kotası doldu'}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenAuthModal}
-            className="font-semibold text-neutral-900 dark:text-white hover:underline shrink-0 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+      <AnimatePresence>
+        {isDebugOpen && (
+          <motion.section
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            data-testid="chat-debug-panel"
+            aria-label="Sunucu İstek ve API Durumu Debug Paneli"
+            className="border-b border-stone-200 dark:border-[#2e2d29] bg-stone-100/90 dark:bg-[#161513] px-3 sm:px-5 py-2.5 text-xs overflow-hidden shrink-0 select-text"
           >
-            <span>Google ile Giriş</span>
-            <ArrowRight className="w-3 h-3" />
-          </button>
-        </div>
-      )}
-
-      <main className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 flex flex-col justify-between">
-        {messages.length === 0 ? (
-          <div className="flex-1 flex flex-col justify-center max-w-2xl mx-auto w-full py-6">
-            <div className="text-center mb-6">
-              <div className="flex justify-center mb-3.5">
-                <ModelBrandAvatar
-                  name={currentModel.name}
-                  logoUrl={currentModel.logoUrl}
-                  provider={currentModel.provider}
-                  modelId={currentModel.id}
-                  accentColor={currentModel.accentColor}
-                  sizeClass="w-11 h-11 rounded-xl"
-                  imgClass="w-full h-full object-contain p-1"
-                />
+            <div className="max-w-[920px] mx-auto space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-[#1b1a18] dark:text-[#f3f2ee] flex items-center gap-1.5">
+                  <Bug className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Tanılama &amp; Debug (Anahtarsız Görünüm)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <span className={providerEnvMap?.GEMINI_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                    GEMINI_API_KEY={String(Boolean(providerEnvMap?.GEMINI_API_KEY))}
+                  </span>
+                  <span className={providerEnvMap?.OPENROUTER_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                    OPENROUTER_API_KEY={String(Boolean(providerEnvMap?.OPENROUTER_API_KEY))}
+                  </span>
+                  <span className={providerEnvMap?.UNOROUTER_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                    UNOROUTER_API_KEY={String(Boolean(providerEnvMap?.UNOROUTER_API_KEY))}
+                  </span>
+                </div>
               </div>
-              <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-neutral-900 dark:text-white mb-1.5">
-                Bugün ne üzerinde çalışıyoruz?
-              </h1>
-              <p className="text-xs sm:text-[13px] text-neutral-500 dark:text-neutral-400 tabular-nums">
-                <span className="font-medium text-neutral-800 dark:text-neutral-200">
-                  {currentModel.name}
-                </span>{' '}
-                · {formatTokenCount(currentLimits.maxInputTokens)} bağlam ·{' '}
-                {formatTokenCount(currentLimits.maxOutputTokens)} maks çıktı ·{' '}
-                <button
-                  type="button"
-                  onClick={() => setShowModelModal(true)}
-                  className="font-medium text-neutral-800 dark:text-neutral-200 hover:underline cursor-pointer"
-                >
-                  {accessibleModelIds.length} Aktif / {totalModelCount} Model
-                </button>
-              </p>
 
-              {providersLoaded && !currentAvailability.unlocked && (
-                <div
-                  data-testid="locked-active-model-notice"
-                  className="mt-4 mx-auto max-w-lg p-3 rounded-xl border border-amber-500/30 bg-amber-500/8 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                >
-                  <div className="flex items-start gap-2 min-w-0">
-                    <Lock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                    <div className="text-xs text-neutral-700 dark:text-neutral-200">
-                      <span className="font-semibold">{currentModel.name}</span> şu
-                      an kilitli ({currentAvailability.reasonLabelTr}).
-                    </div>
+              {lastDebugInfo ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white dark:bg-[#21201d] border border-stone-200 dark:border-[#34322e] font-mono text-[11px]">
+                  <div className="truncate" title={lastDebugInfo.requestId}>
+                    <span className="text-stone-400">requestId: </span>
+                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.requestId}</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectModel(DEFAULT_WORKING_MODEL_ID)}
-                    className="px-3 py-1.5 rounded-lg bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-[11px] font-semibold shrink-0 cursor-pointer"
-                  >
-                    Aktif Modele Geç
-                  </button>
+                  <div className="truncate">
+                    <span className="text-stone-400">sağlayıcı: </span>
+                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.provider}</span>
+                  </div>
+                  <div className="truncate" title={lastDebugInfo.resolvedModel || lastDebugInfo.model}>
+                    <span className="text-stone-400">model: </span>
+                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.resolvedModel || lastDebugInfo.model}</span>
+                  </div>
+                  <div>
+                    <span className="text-stone-400">HTTP: </span>
+                    <span className={lastDebugInfo.statusCode >= 400 ? 'text-rose-500 font-semibold' : 'text-emerald-600 dark:text-emerald-400 font-semibold'}>
+                      {lastDebugInfo.statusCode}
+                    </span>
+                    {typeof lastDebugInfo.latencyMs === 'number' && (
+                      <span className="text-stone-400"> · {lastDebugInfo.latencyMs}ms</span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-stone-400">temp: </span>
+                    <span>{lastDebugInfo.temperature ?? 0.7}</span>
+                    <span className="text-stone-400"> · maxTok: </span>
+                    <span>{lastDebugInfo.maxTokens ?? 4096}</span>
+                  </div>
+                  <div>
+                    <span className="text-stone-400">girdi/çıktı: </span>
+                    <span>
+                      {lastDebugInfo.inputTokens ?? 0} / {lastDebugInfo.outputTokens ?? 0}
+                    </span>
+                  </div>
+                  <div className="truncate">
+                    <span className="text-stone-400">finish: </span>
+                    <span>{lastDebugInfo.finishReason || '-'}</span>
+                  </div>
+                  <div className="truncate">
+                    <span className="text-stone-400">durum: </span>
+                    <span>{lastDebugInfo.error ? 'Hata' : 'Başarılı'}</span>
+                  </div>
+                  {lastDebugInfo.rawError && (
+                    <div className="col-span-2 sm:col-span-4 pt-1 border-t border-stone-100 dark:border-[#34322e] text-rose-600 dark:text-rose-400 break-all">
+                      {lastDebugInfo.rawError}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[11px] text-stone-500 dark:text-[#9e9b94]">
+                  Henüz bu oturumda AI isteği gönderilmedi. Bir mesaj gönderdiğinizde son istek meta verileri burada görüntülenecektir.
                 </div>
               )}
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
 
+      <main className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 flex flex-col justify-between">
+        {isEmptyState ? (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1 flex flex-col justify-end sm:justify-center max-w-[600px] mx-auto w-full pb-2 sm:py-6"
+          >
+            <div className="my-auto py-8 sm:py-6 text-center">
+              <h1 className="font-serif text-[36px] sm:text-[44px] leading-[1.15] font-normal tracking-tight text-[#1b1a18] dark:text-[#c8c5bd]">
+                Ne yapmak
+                <br />
+                istersiniz?
+              </h1>
+            </div>
+
+            {workspaceMode === 'ajan' ? (
               <div
-                data-testid="quick-brand-switcher"
-                className="mt-4 flex flex-wrap items-center justify-center gap-1.5"
+                data-testid="ajan-prompt-rows"
+                className="w-full divide-y divide-stone-200 dark:divide-[#2e2d29] border-t border-b border-transparent mb-4"
               >
-                {(
-                  [
-                    { id: DEFAULT_WORKING_MODEL_ID, label: 'Gemini 3.1 Lite' },
-                    { id: 'gemini-4-hydrogen', label: 'Gemini 4' },
-                    { id: 'luxo-auto-router', label: 'Auto Router' },
-                    { id: 'chatgpt-5-2-pro', label: 'ChatGPT-5.2' },
-                    { id: 'claude-5-5-opus', label: 'Claude 5.5' },
-                    { id: 'deepseek-r2', label: 'DeepSeek R2' },
-                  ] as const
-                ).map((item) => {
-                  const m = LUXO_MODELS[item.id];
-                  if (!m) return null;
-                  const avail = isModelExecutableWithProviders(
-                    item.id,
-                    providerStatus,
-                    user,
-                    m.allowGuest !== false
-                  );
-                  const isSelected = activeModelId === item.id;
-                  return (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInputText(
+                      'Depoma yönelik iyileştirme önerilerinde bulunun.'
+                    )
+                  }
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <svg
+                    className="w-5 h-5 shrink-0 text-[#1b1a18] dark:text-white"
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 1.27a11 11 0 00-3.48 21.46c.55.09.73-.24.73-.53v-1.85c-3.03.66-3.67-1.45-3.67-1.45-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.07-.67.07-.67 1.09.08 1.66 1.12 1.66 1.12.97 1.66 2.54 1.18 3.16.9.1-.7.38-1.18.69-1.45-2.42-.27-4.96-1.21-4.96-5.38 0-1.19.42-2.16 1.12-2.92-.11-.28-.49-1.39.11-2.89 0 0 .92-.29 3 1.12a10.4 10.4 0 015.46 0c2.08-1.41 3-1.12 3-1.12.6 1.5.22 2.61.11 2.89.7.76 1.12 1.73 1.12 2.92 0 4.18-2.55 5.11-4.97 5.38.39.34.74 1.01.74 2.04v3.02c0 .29.19.63.74.53A11 11 0 0012 1.27z" />
+                  </svg>
+                  <span>Depoma yönelik iyileştirme önerilerinde bulunun.</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInputText(
+                      'Drive dosyalarımı düzenlememe yardımcı olun.'
+                    )
+                  }
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <svg
+                    className="w-5 h-5 shrink-0"
+                    viewBox="0 0 87.3 78"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z"
+                      fill="#0066da"
+                    />
+                    <path
+                      d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z"
+                      fill="#00ac47"
+                    />
+                    <path
+                      d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z"
+                      fill="#ea4335"
+                    />
+                    <path
+                      d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z"
+                      fill="#00832d"
+                    />
+                    <path
+                      d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z"
+                      fill="#2684fc"
+                    />
+                    <path
+                      d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z"
+                      fill="#ffba00"
+                    />
+                  </svg>
+                  <span>Drive dosyalarımı düzenlememe yardımcı olun.</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInputText("Bu haftanın önemli e-postalarını bulun")
+                  }
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <svg
+                    className="w-5 h-5 shrink-0"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path
+                      fill="#4285F4"
+                      d="M2 6.5V18a1.5 1.5 0 001.5 1.5H6V9.8L2 6.5z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M18 19.5h2.5A1.5 1.5 0 0022 18V6.5l-4 3.3v9.7z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M18 9.8l4-3.3A1.5 1.5 0 0020.5 5H19l-7 5.2L18 9.8z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M6 9.8l6 4.4 6-4.4V5.2l-6 4.5-6-4.5V9.8z"
+                    />
+                    <path
+                      fill="#C5221F"
+                      d="M2 6.5A1.5 1.5 0 013.5 5H5l1 4.8L2 6.5z"
+                    />
+                  </svg>
+                  <span>Bu haftanın önemli e-postalarını bulun</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenConnectors
+                      ? onOpenConnectors()
+                      : onOpenSettingsSheet?.('connectors')
+                  }
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <LayoutGrid className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#d8d5cd]" />
+                  <span>Daha fazla uygulama bağlayın</span>
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="sohbet-prompt-rows"
+                className="w-full divide-y divide-stone-200 dark:divide-[#2e2d29] mb-4"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedModality('code');
+                    setCreationMode('auto');
+                    setInputText(
+                      'Modern ve duyarlı bir web sitesi arayüzü oluştur.'
+                    );
+                    composerInputRef.current?.focus();
+                  }}
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <AppWindow className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
+                  <span>Bir web sitesi oluşturun</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedModality('image');
+                    setCreationMode('image');
+                    setInputText(
+                      'Sinematik ışıklandırmaya sahip yüksek çözünürlüklü bir sahne oluştur.'
+                    );
+                    composerInputRef.current?.focus();
+                  }}
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <ImageIcon className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
+                  <span>Görüntüler oluştur</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedModality('web');
+                    setWebSearchEnabled(true);
+                    setCreationMode('auto');
+                    composerInputRef.current?.focus();
+                  }}
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                >
+                  <Search className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
+                  <span>Web&apos;de Ara</span>
+                </button>
+
+                {showMorePrompts && (
+                  <>
                     <button
-                      key={item.id}
                       type="button"
                       onClick={() => {
-                        if (!avail.unlocked) {
-                          showToast(
-                            `${m.name} kilitli: ${avail.reasonLabelTr}`
-                          );
-                          onOpenProviderSettings?.();
-                          return;
-                        }
-                        onSelectModel(item.id);
-                        showToast(`${m.name} seçildi.`);
+                        setSelectedModality('video');
+                        setCreationMode('video');
+                        setInputText(
+                          'Altın saat ışığında sinematik drone uçuş sahnesi oluştur.'
+                        );
+                        composerInputRef.current?.focus();
                       }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
-                        isSelected
-                          ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 border-neutral-900 dark:border-white'
-                          : avail.unlocked
-                          ? 'bg-white dark:bg-[#202126] text-neutral-700 dark:text-neutral-200 border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-600'
-                          : 'bg-neutral-50 dark:bg-[#1b1c20] text-neutral-400 dark:text-neutral-500 border-neutral-200/60 dark:border-neutral-800/70'
-                      }`}
+                      className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                     >
-                      <ModelBrandAvatar
-                        name={m.name}
-                        logoUrl={m.logoUrl}
-                        provider={m.provider}
-                        modelId={m.id}
-                        accentColor={m.accentColor}
-                        sizeClass="w-3.5 h-3.5 rounded-sm"
-                      />
-                      <span>{item.label}</span>
-                      {!avail.unlocked && (
-                        <Lock className="w-3 h-3 opacity-75 shrink-0" />
-                      )}
+                      <PlaySquare className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
+                      <span>Video oluştur</span>
                     </button>
-                  );
-                })}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedModality('text');
+                        setCreationMode('auto');
+                        composerInputRef.current?.focus();
+                      }}
+                      className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
+                    >
+                      <MessageCircle className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
+                      <span>Sohbet başlat</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowMorePrompts((prev) => !prev)}
+                  className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-stone-500 dark:text-[#a8a49c] hover:text-[#1b1a18] dark:hover:text-[#f3f2ee] transition cursor-pointer"
+                >
+                  <ChevronDown
+                    className={`w-5 h-5 shrink-0 transition-transform ${
+                      showMorePrompts ? 'rotate-180' : ''
+                    }`}
+                  />
+                  <span>
+                    {showMorePrompts
+                      ? 'Daha azını görüntüle'
+                      : 'Daha fazlasını görüntüle'}
+                  </span>
+                </button>
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectModel('gemini-4-hydrogen');
-                  setSynthesisMode('uzman-mimari');
-                  setInputText(
-                    'Yüksek trafikli bir API servisi için en sade ve güvenilir hız sınırlama yöntemini kısaca açıkla.'
-                  );
-                }}
-                className="flex items-start gap-3 p-3.5 bg-white dark:bg-[#1e1f24] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 transition cursor-pointer text-left"
-              >
-                <PenLine className="w-4 h-4 text-neutral-500 shrink-0 mt-0.5" />
-                <div>
-                  <h2 className="text-xs font-semibold text-neutral-900 dark:text-white">
-                    Kısa &amp; Net Sistem Çözümü
-                  </h2>
-                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    Doğrudan, yalın ve uygulanabilir mimari özet
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setCompareMode(true);
-                  showToast('Yan yana karşılaştırma modu etkinleştirildi.');
-                }}
-                className="flex items-start gap-3 p-3.5 bg-white dark:bg-[#1e1f24] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 transition cursor-pointer text-left"
-              >
-                <Columns2 className="w-4 h-4 text-neutral-500 shrink-0 mt-0.5" />
-                <div>
-                  <h2 className="text-xs font-semibold text-neutral-900 dark:text-white">
-                    Yan Yana Model Karşılaştır
-                  </h2>
-                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    Aktif modelleri eşzamanlı kıyaslayın
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenImagesView}
-                className="flex items-start gap-3 p-3.5 bg-white dark:bg-[#1e1f24] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 transition cursor-pointer text-left"
-              >
-                <Video className="w-4 h-4 text-neutral-500 shrink-0 mt-0.5" />
-                <div>
-                  <h2 className="text-xs font-semibold text-neutral-900 dark:text-white">
-                    Nano Banana 4K &amp; Google Veo
-                  </h2>
-                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    Görsel ve video stüdyosunda üretim yapın
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                data-testid="welcome-evolution-card"
-                onClick={() =>
-                  onOpenEvolutionView
-                    ? onOpenEvolutionView()
-                    : onOpenCommandPalette?.()
-                }
-                className="flex items-start gap-3 p-3.5 bg-white dark:bg-[#1e1f24] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 transition cursor-pointer text-left"
-              >
-                <Brain className="w-4 h-4 text-neutral-500 shrink-0 mt-0.5" />
-                <div>
-                  <h2 className="text-xs font-semibold text-neutral-900 dark:text-white">
-                    AI Gelişim &amp; Benchmark
-                  </h2>
-                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                    Modeller arası benchmark ve akıllı yönlendirme
-                  </div>
-                </div>
-              </button>
-            </div>
-          </div>
+            )}
+          </motion.div>
         ) : (
           <div
             className={`${
-              anyComparisonInThread || compareMode ? 'max-w-5xl' : 'max-w-3xl'
+              anyComparisonInThread || compareMode ? 'max-w-5xl' : 'max-w-[780px]'
             } mx-auto w-full space-y-5 mt-auto pt-3 sm:pt-6 pb-4 transition-all`}
           >
             {messages.map((message, mIndex) => {
               const isAssistant = message.role === 'assistant';
               const msgModel = message.modelId
-                ? LUXO_MODELS[message.modelId]
+                ? resolveModelConfig(message.modelId)
                 : currentModel;
               const isThinkingOpen = !!expandedThinking[message.id];
+              const isErrorExpanded = !!expandedErrors[message.id];
               const isLastMessage = mIndex === messages.length - 1;
               const hasComparison =
                 isAssistant &&
@@ -1299,13 +1847,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     className="flex flex-col items-start w-full space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 w-full px-1">
-                      <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                        <Columns2 className="w-4 h-4" />
+                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                        <Columns2 className="w-4 h-4 shrink-0" />
                         <span>
                           Bölünmüş Ekran Model Karşılaştırması · Eşzamanlı Yanıtlar
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {onSynthesizeComparison &&
                           !isStreaming &&
                           message.comparisonResponses.every(
@@ -1328,7 +1876,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   cB.content
                                 );
                               }}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] hover:opacity-90 text-[11px] font-bold transition cursor-pointer"
                             >
                               <Sparkles className="w-3 h-3" />
                               <span>İki Yanıtı Sentezle (Ortak Akıl)</span>
@@ -1446,9 +1994,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 {comp.content ? (
                                   <MarkdownContent content={comp.content} />
                                 ) : (
-                                  <div className="text-xs text-neutral-400 py-4 flex items-center gap-2">
-                                    <LuxoLogo
-                                      className="w-3.5 h-3.5 text-blue-500 animate-spin"
+                                  <div className="text-xs text-stone-400 py-4 flex items-center gap-2">
+                                    <TheoLogo
+                                      className="w-3.5 h-3.5 text-stone-400 animate-spin"
                                       size={14}
                                     />
                                     <span>
@@ -1542,12 +2090,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div
                     className={`group/msg max-w-[94%] sm:max-w-[86%] p-3.5 sm:p-4 transition-all ${
                       isAssistant
-                        ? 'bg-transparent text-slate-900 dark:text-slate-100 w-full'
-                        : 'bg-white dark:bg-[#181c2b] border border-slate-200/80 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-2xl rounded-br-sm shadow-xs'
+                        ? message.errorDetail
+                          ? 'bg-rose-500/8 dark:bg-rose-950/20 border border-rose-500/25 rounded-2xl text-[#1b1a18] dark:text-[#f3f2ee] w-full'
+                          : 'bg-transparent text-[#1b1a18] dark:text-[#f3f2ee] w-full'
+                        : 'bg-white dark:bg-[#232220] border border-stone-200/80 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] rounded-2xl rounded-br-sm shadow-xs'
                     }`}
                   >
                     {isAssistant && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-stone-500 dark:text-[#9e9b94]">
                         <div className="flex items-center gap-2 min-w-0">
                           <ModelBrandAvatar
                             name={msgModel?.name || currentModel.name}
@@ -1557,7 +2107,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             accentColor={msgModel?.accentColor || currentModel.accentColor}
                             sizeClass="w-5 h-5 rounded-md"
                           />
-                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          <span className="font-semibold text-[#1b1a18] dark:text-[#f3f2ee] truncate">
                             {msgModel?.name || currentModel.name}
                           </span>
                           <span aria-hidden="true">·</span>
@@ -1568,11 +2118,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         {message.tokenUsage && (
                           <span
                             data-testid={`msg-token-usage-${message.id}`}
-                            className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0"
+                            className="font-mono text-[10px] text-stone-500 dark:text-[#9e9b94] tabular-nums shrink-0"
                           >
                             ↓ {formatTokenCount(message.tokenUsage.inputTokens)} · ↑{' '}
-                            {formatTokenCount(message.tokenUsage.outputTokens)} tok · limit{' '}
-                            {formatTokenCount(message.tokenUsage.maxOutputTokens)}
+                            {formatTokenCount(message.tokenUsage.outputTokens)} tok
                           </span>
                         )}
                       </div>
@@ -1590,9 +2139,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 [message.id]: !prev[message.id],
                               }))
                             }
-                            className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition cursor-pointer"
+                            className="flex items-center gap-1.5 text-xs font-medium text-stone-500 dark:text-[#9e9b94] hover:text-[#1b1a18] dark:hover:text-[#f3f2ee] transition cursor-pointer"
                           >
-                            <Brain className="w-3.5 h-3.5 text-violet-500" />
+                            <Brain className="w-3.5 h-3.5 text-stone-500 dark:text-[#9e9b94]" />
                             <span>
                               Akıl Yürütme Süreci · {message.thinkingSteps.length} adım
                             </span>
@@ -1604,10 +2153,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
 
                           {isThinkingOpen && (
-                            <div className="mt-2 p-3 rounded-2xl bg-slate-50 dark:bg-[#111420] border border-slate-200/80 dark:border-slate-800 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                            <div className="mt-2 p-3 rounded-2xl bg-stone-100 dark:bg-[#232220] border border-stone-200/80 dark:border-[#34322e] space-y-1.5 text-xs text-stone-700 dark:text-[#d8d5cd]">
                               {message.thinkingSteps.map((step, sIdx) => (
                                 <div key={sIdx} className="flex items-start gap-2">
-                                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                                  <span className="font-mono text-[11px] text-stone-400 tabular-nums">
                                     0{sIdx + 1}.
                                   </span>
                                   <span>{sanitizeLuxoBrand(step)}</span>
@@ -1628,24 +2177,30 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       } leading-relaxed break-words font-normal`}
                     >
                       {isAssistant ? (
-                        <MarkdownContent content={message.content} />
+                        message.content ? (
+                          <MarkdownContent content={message.content} />
+                        ) : isStreaming && isLastMessage ? (
+                          <span className="text-xs text-stone-400 animate-pulse">
+                            Yanıt bekleniyor...
+                          </span>
+                        ) : null
                       ) : editingMsgId === message.id ? (
-                        <div className="space-y-2 min-w-[240px] sm:min-w-[360px]">
+                        <div className="space-y-2 w-full min-w-[min(100%,210px)] sm:min-w-[360px]">
                           <textarea
                             value={editingDraft}
                             onChange={(e) => setEditingDraft(e.target.value)}
                             rows={3}
                             aria-label="Mesajı düzenle"
-                            className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-[#0b0d14] border border-violet-500/50 text-sm text-slate-900 dark:text-slate-100 focus:outline-hidden resize-y"
+                            className="w-full p-2.5 rounded-xl bg-stone-50 dark:bg-[#1b1a18] border border-stone-300 dark:border-[#4c4943] text-sm text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden resize-y"
                           />
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingMsgId(null);
                                 setEditingDraft('');
                               }}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-[#383631] text-xs font-medium text-stone-600 dark:text-[#b5b1a8] cursor-pointer"
                             >
                               İptal
                             </button>
@@ -1661,7 +2216,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   onEditAndRerunMessage?.(message.id, nextText);
                                 }
                               }}
-                              className="px-3 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              className="px-3 py-1 rounded-lg bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] hover:opacity-90 disabled:opacity-50 text-xs font-semibold cursor-pointer"
                             >
                               Kaydet ve Yeniden Çalıştır
                             </button>
@@ -1683,7 +2238,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 }}
                                 aria-label="Mesajı düzenle ve yeniden çalıştır"
                                 title="Düzenle ve Yeniden Çalıştır"
-                                className="opacity-70 hover:opacity-100 inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 hover:text-violet-600 dark:hover:text-violet-400 transition cursor-pointer"
+                                className="opacity-70 hover:opacity-100 inline-flex items-center gap-1 text-[11px] text-stone-500 dark:text-[#9e9b94] hover:text-[#1b1a18] dark:hover:text-[#f3f2ee] transition cursor-pointer"
                               >
                                 <PenLine className="w-3 h-3" />
                                 <span>Düzenle</span>
@@ -1693,6 +2248,57 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {isAssistant && message.errorDetail && (
+                      <div className="mt-2.5 pt-2 border-t border-rose-500/20">
+                        <button
+                          type="button"
+                          data-testid={`technical-detail-toggle-${message.id}`}
+                          onClick={() =>
+                            setExpandedErrors((prev) => ({
+                              ...prev,
+                              [message.id]: !prev[message.id],
+                            }))
+                          }
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Teknik ayrıntı</span>
+                          {isErrorExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        {isErrorExpanded && (
+                          <div
+                            data-testid={`technical-detail-box-${message.id}`}
+                            className="mt-2 p-2.5 rounded-xl bg-white/80 dark:bg-[#191816] border border-rose-500/25 font-mono text-[11px] text-stone-700 dark:text-stone-300 space-y-1 select-text break-all"
+                          >
+                            <div>
+                              <span className="text-stone-400">httpStatus: </span>
+                              <span>{message.errorDetail.httpStatus}</span>
+                              <span className="text-stone-400"> · provider: </span>
+                              <span>{message.errorDetail.provider}</span>
+                            </div>
+                            <div>
+                              <span className="text-stone-400">model: </span>
+                              <span>{message.errorDetail.model}</span>
+                              {message.errorDetail.requestId && (
+                                <>
+                                  <span className="text-stone-400"> · requestId: </span>
+                                  <span>{message.errorDetail.requestId}</span>
+                                </>
+                              )}
+                            </div>
+                            <div className="text-rose-600 dark:text-rose-400">
+                              <span className="text-stone-400">rawError: </span>
+                              <span>{message.errorDetail.rawError}</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {message.videoUrl && (
                       <div className="mt-3 rounded-2xl overflow-hidden border border-neutral-200 dark:border-neutral-700 max-w-xl bg-black">
@@ -1812,8 +2418,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     {isAssistant &&
                       message.citations &&
                       message.citations.length > 0 && (
-                        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80">
-                          <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                        <div className="mt-4 pt-3 border-t border-stone-200/70 dark:border-[#34322e]">
+                          <div className="text-[11px] font-semibold text-stone-500 dark:text-[#9e9b94] mb-2">
                             Doğrulanmış Kaynaklar
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1825,17 +2431,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 return (
                                   <div
                                     key={cIdx}
-                                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#111420] border border-slate-200/70 dark:border-slate-800 flex items-start justify-between gap-2 text-left"
+                                    className="p-2.5 rounded-xl bg-stone-50 dark:bg-[#232220] border border-stone-200/70 dark:border-[#34322e] flex items-start justify-between gap-2 text-left"
                                   >
                                     <div className="min-w-0">
-                                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                      <div className="text-xs font-semibold text-[#1b1a18] dark:text-[#f3f2ee] truncate">
                                         {sanitizeLuxoBrand(cit.title)}
                                       </div>
-                                      <div className="text-[11px] text-violet-600 dark:text-violet-400 truncate">
+                                      <div className="text-[11px] text-stone-500 dark:text-[#9e9b94] truncate">
                                         Bilgi Tabanı (RAG)
                                       </div>
                                     </div>
-                                    <Database className="w-3.5 h-3.5 text-violet-500 shrink-0 mt-0.5" />
+                                    <Database className="w-3.5 h-3.5 text-stone-500 dark:text-[#9e9b94] shrink-0 mt-0.5" />
                                   </div>
                                 );
                               }
@@ -1845,17 +2451,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   href={cit.url}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#111420] border border-slate-200/70 dark:border-slate-800 hover:border-violet-500/50 transition flex items-start justify-between gap-2 text-left"
+                                  className="p-2.5 rounded-xl bg-stone-50 dark:bg-[#232220] border border-stone-200/70 dark:border-[#34322e] hover:border-stone-400 dark:hover:border-[#4c4943] transition flex items-start justify-between gap-2 text-left"
                                 >
                                   <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    <div className="text-xs font-semibold text-[#1b1a18] dark:text-[#f3f2ee] truncate">
                                       {sanitizeLuxoBrand(cit.title)}
                                     </div>
-                                    <div className="text-[11px] text-slate-400 truncate">
+                                    <div className="text-[11px] text-stone-400 truncate">
                                       {cit.domain}
                                     </div>
                                   </div>
-                                  <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                  <ExternalLink className="w-3.5 h-3.5 text-stone-400 shrink-0 mt-0.5" />
                                 </a>
                               );
                             })}
@@ -1985,42 +2591,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             showToast('Yanıt Kitaplığa kaydedildi.');
                             setTimeout(() => setSavedId(null), 2000);
                           }}
-                          className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-700 dark:hover:text-neutral-200 transition cursor-pointer"
+                          className="p-1.5 rounded-full hover:bg-stone-100 dark:hover:bg-[#2c2b28] hover:text-stone-700 dark:hover:text-[#f3f2ee] transition cursor-pointer"
                           aria-label="Kitaplığa Kaydet"
                           title="Kitaplığa Kaydet"
                         >
                           <Bookmark
                             className={`w-3.5 h-3.5 ${
                               savedId === message.id
-                                ? 'text-blue-500 fill-current'
+                                ? 'text-[#3cc746] fill-current'
                                 : ''
                             }`}
                           />
                         </button>
-                        <QuickSocialShareButtons
-                          compact
-                          payload={{
-                            title:
-                              currentChat?.title ||
-                              `${msgModel?.name || currentModel.name} Sentezi`,
-                            excerpt: message.content,
-                            contentType: 'chat',
-                            badge: `${msgModel?.name || currentModel.name} · LUXO AI`,
-                          }}
-                          onShared={(plat) =>
-                            showToast(`${plat} paylaşımı hazırlandı.`)
-                          }
-                        />
-                      </div>
-                    )}
-
-                    {isAssistant && (
-                      <div className="mt-2">
-                        <ContentRatingAndComments
-                          compact
-                          contentKey={`chat:${currentChat?.id || 'draft'}:${message.id}`}
-                          contentTitle={currentChat?.title || currentModel.name}
-                        />
                       </div>
                     )}
 
@@ -2059,9 +2641,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.16 }}
-                className="flex items-center justify-between gap-2 text-xs text-slate-500 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 dark:text-[#9e9b94] py-2"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <ModelBrandAvatar
                     name={currentModel.name}
                     logoUrl={currentModel.logoUrl}
@@ -2070,17 +2652,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     accentColor={currentModel.accentColor}
                     sizeClass="w-5 h-5 rounded-md"
                   />
-                  <span className="font-semibold text-slate-900 dark:text-white">
+                  <span className="font-semibold text-[#1b1a18] dark:text-[#f3f2ee] truncate">
                     {currentModel.name}
                   </span>
-                  <span>yanıt oluşturuyor...</span>
+                  <span className="shrink-0">yanıt oluşturuyor...</span>
                 </div>
                 {onStopGenerating && (
                   <button
                     type="button"
                     data-testid="stop-generating-inline-btn"
                     onClick={onStopGenerating}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-semibold hover:bg-rose-500/20 transition cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-semibold hover:bg-rose-500/20 transition cursor-pointer shrink-0"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>Durdur</span>
@@ -2093,12 +2675,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
       </main>
 
-      <div className="p-3 sm:p-4 bg-white/90 dark:bg-[#0b0d14]/95 backdrop-blur-md shrink-0 border-t border-slate-200/70 dark:border-slate-800/80">
-        <div className="max-w-3xl mx-auto w-full">
+      <div className="px-4 sm:px-6 pb-4 pt-1 bg-[#faf9f5] dark:bg-[#1b1a18] shrink-0">
+        <div
+          className={`${
+            isEmptyState ? 'max-w-[600px]' : 'max-w-[760px]'
+          } mx-auto w-full transition-all`}
+        >
           {knowledgeDocs.length > 0 && attachedKnowledgeDocIds.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
-              <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                <Database className="w-3 h-3 text-violet-500" />
+              <span className="text-stone-500 dark:text-[#9b978e] inline-flex items-center gap-1">
+                <Database className="w-3 h-3 text-emerald-500" />
                 <span>RAG Bağlamı:</span>
               </span>
               {attachedKnowledgeDocIds.map((docId) => {
@@ -2109,7 +2695,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     key={docId}
                     type="button"
                     onClick={() => onToggleKnowledgeDoc?.(docId)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-violet-600/10 dark:bg-violet-500/15 border border-violet-500/30 text-violet-700 dark:text-violet-300 font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-stone-200/70 dark:bg-[#262522] border border-stone-300 dark:border-[#383631] text-stone-800 dark:text-[#e5e3dc] font-medium cursor-pointer"
                     title="Bağlamdan çıkar"
                   >
                     <span className="truncate max-w-[140px]">{doc.title}</span>
@@ -2121,8 +2707,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
 
           {attachedFile && (
-            <div className="flex items-center gap-2 p-2 mb-2 bg-slate-100 dark:bg-[#181c2b] rounded-xl text-xs">
-              <Paperclip className="w-3.5 h-3.5 text-slate-500" />
+            <div className="flex items-center gap-2 p-2 mb-2 bg-white dark:bg-[#232220] border border-stone-200 dark:border-[#34322e] rounded-xl text-xs">
+              <Paperclip className="w-3.5 h-3.5 text-stone-500" />
               <span className="truncate flex-1 font-medium">
                 {attachedFile.name}
               </span>
@@ -2138,26 +2724,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
 
           {isGuestLimitReached ? (
-            <div className="bg-amber-500/10 dark:bg-amber-950/40 border border-amber-500/30 rounded-3xl p-4 shadow-xs text-center">
+            <div className="bg-amber-500/10 dark:bg-amber-950/35 border border-amber-500/30 rounded-2xl p-4 shadow-xs text-center">
               <div className="flex items-center justify-center gap-2 mb-1.5 text-amber-800 dark:text-amber-200 font-bold text-sm">
                 <ShieldAlert className="w-5 h-5 text-amber-500 shrink-0" />
                 <span>{GUEST_MESSAGE_LIMIT} Mesajlık Misafir Limiti Doldu</span>
               </div>
-              <p className="text-xs text-neutral-600 dark:text-neutral-400 mb-3 max-w-md mx-auto">
-                Sohbete sınırsız devam etmek, gelişmiş Luxo modellerini açmak ve bulut senkronizasyonu için Google ile giriş yapın:
+              <p className="text-xs text-stone-600 dark:text-[#b5b1a8] mb-3 max-w-md mx-auto">
+                Sohbete sınırsız devam etmek, gelişmiş Theo AI modellerini açmak ve bulut senkronizasyonu için giriş yapın:
               </p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-2 max-w-sm mx-auto">
                 <button
                   type="button"
                   onClick={onOpenAuthModal}
-                  className="w-full sm:flex-1 py-2.5 px-4 bg-black dark:bg-white text-white dark:text-black rounded-full text-xs font-semibold shadow-xs transition active:scale-95 cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
+                  className="w-full sm:flex-1 py-2.5 px-4 bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] rounded-xl text-xs font-semibold shadow-xs transition active:scale-95 cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
                 >
                   <span>Google ile Giriş Yap</span>
                 </button>
                 <button
                   type="button"
                   onClick={onOpenUpgradeModal}
-                  className="w-full sm:flex-1 py-2.5 px-4 bg-white dark:bg-[#202123] border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-100 rounded-full text-xs font-semibold shadow-xs transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  className="w-full sm:flex-1 py-2.5 px-4 bg-white dark:bg-[#232220] border border-stone-300 dark:border-[#383631] hover:bg-stone-50 dark:hover:bg-[#2c2b28] text-[#1b1a18] dark:text-[#f3f2ee] rounded-xl text-xs font-semibold shadow-xs transition active:scale-95 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
                   <Key className="w-3.5 h-3.5 text-amber-500" />
                   <span>Şifre ile Yükselt</span>
@@ -2167,45 +2753,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           ) : (
             <div className="space-y-2">
               {compareMode && (
-                <div className="p-2.5 rounded-2xl bg-neutral-50 dark:bg-[#1e1f24] border border-neutral-200/80 dark:border-neutral-800 space-y-2">
+                <div className="p-2.5 rounded-2xl bg-white dark:bg-[#21201d] border border-stone-200 dark:border-[#34322e] space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1b1a18] dark:text-[#f3f2ee]">
                       <Columns2 className="w-3.5 h-3.5" />
                       <span>Yan Yana Model Karşılaştırma</span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {(
-                        [
-                          {
-                            label: 'Flash Lite vs Gemini 4',
-                            a: DEFAULT_WORKING_MODEL_ID,
-                            b: 'gemini-4-hydrogen',
-                          },
-                          {
-                            label: 'Gemini 4 vs Carbon',
-                            a: 'gemini-4-hydrogen',
-                            b: 'gemini-4-carbon',
-                          },
-                          {
-                            label: 'GPT-5 vs Claude 5.5',
-                            a: 'chatgpt-5-2-pro',
-                            b: 'claude-5-5-opus',
-                          },
-                        ] as const
-                      ).map((pair) => (
-                        <button
-                          key={pair.label}
-                          type="button"
-                          onClick={() => {
-                            setCompareModelA(pair.a);
-                            setCompareModelB(pair.b);
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-[#26272e] hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700 text-[10px] font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer transition"
-                        >
-                          {pair.label}
-                        </button>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCompareMode(false)}
+                      className="text-[11px] text-stone-500 hover:text-stone-900 dark:text-[#9b978e] dark:hover:text-white cursor-pointer"
+                    >
+                      Kapat
+                    </button>
                   </div>
 
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -2215,14 +2775,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         setCompareModelA(e.target.value as LuxoModelId)
                       }
                       aria-label="Sol Karşılaştırma Modeli"
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#26272e] border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-900 dark:text-white focus:outline-hidden cursor-pointer"
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-[#faf9f5] dark:bg-[#282723] border border-stone-200 dark:border-[#383631] text-xs font-medium text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden cursor-pointer"
                     >
-                      {(accessibleModelIds.length > 0
-                        ? accessibleModelIds
-                        : selectableModelIds
-                      ).map((mId) => (
-                        <option key={mId} value={mId}>
-                          Sol: {LUXO_MODELS[mId].name}
+                      {verifiedChatModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Sol: {m.name}
                         </option>
                       ))}
                     </select>
@@ -2235,7 +2792,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         setCompareModelB(prevA);
                       }}
                       aria-label="Modelleri Yer Değiştir"
-                      className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#26272e] border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 flex items-center justify-center cursor-pointer transition shrink-0"
+                      className="px-2.5 py-1.5 rounded-xl bg-[#faf9f5] dark:bg-[#282723] border border-stone-200 dark:border-[#383631] text-stone-600 dark:text-[#d8d5cd] flex items-center justify-center cursor-pointer transition shrink-0"
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5" />
                     </button>
@@ -2246,14 +2803,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         setCompareModelB(e.target.value as LuxoModelId)
                       }
                       aria-label="Sağ Karşılaştırma Modeli"
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#26272e] border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-900 dark:text-white focus:outline-hidden cursor-pointer"
+                      className="flex-1 px-3 py-1.5 rounded-xl bg-[#faf9f5] dark:bg-[#282723] border border-stone-200 dark:border-[#383631] text-xs font-medium text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden cursor-pointer"
                     >
-                      {(accessibleModelIds.length > 0
-                        ? accessibleModelIds
-                        : selectableModelIds
-                      ).map((mId) => (
-                        <option key={mId} value={mId}>
-                          Sağ: {LUXO_MODELS[mId].name}
+                      {verifiedChatModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Sağ: {m.name}
                         </option>
                       ))}
                     </select>
@@ -2262,17 +2816,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
 
               {creationMode !== 'auto' && (
-                <div className="p-2.5 rounded-2xl bg-amber-500/10 dark:bg-amber-950/35 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900 dark:text-amber-200">
+                <div className="p-2.5 rounded-2xl bg-amber-500/10 dark:bg-[#262420] border border-amber-500/30 dark:border-[#3c3933] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-[#f3f2ee]">
                     {creationMode === 'image' ? (
                       <ImageIcon className="w-4 h-4 text-amber-500 shrink-0" />
                     ) : (
-                      <Video className="w-4 h-4 text-indigo-500 shrink-0" />
+                      <Video className="w-4 h-4 text-indigo-400 shrink-0" />
                     )}
                     <span>
                       {creationMode === 'image'
-                        ? 'Nano Banana 2.1 · Doğrudan 4K Fotoğraf Modu'
-                        : 'Google Veo 3 · Doğrudan MP4 Sinema Video Modu'}
+                        ? 'Görsel Üretimi Modu'
+                        : 'Video Üretimi Modu'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2283,7 +2837,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           setChatImageRatio(e.target.value as VisualAspectRatio)
                         }
                         aria-label="Görsel En-Boy Oranı"
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-[#202123] border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-[#1b1a18] border border-stone-200 dark:border-[#383631] text-[11px] font-medium text-[#1b1a18] dark:text-[#f3f2ee] cursor-pointer"
                       >
                         <option value="16:9">16:9 Yatay</option>
                         <option value="1:1">1:1 Kare</option>
@@ -2295,26 +2849,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       value={chatImageStyle}
                       onChange={(e) => setChatImageStyle(e.target.value)}
                       aria-label="Görsel ve Video Stili"
-                      className="px-2 py-1 rounded-lg bg-white dark:bg-[#202123] border border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-[#1b1a18] border border-stone-200 dark:border-[#383631] text-[11px] font-medium text-[#1b1a18] dark:text-[#f3f2ee] cursor-pointer"
                     >
-                      <option value="Fotogerçekçi">Fotogerçekçi DSLR</option>
+                      <option value="Fotogerçekçi">Fotogerçekçi</option>
                       <option value="Sinematik">Sinematik 35mm</option>
                       <option value="Siberpunk">Siberpunk Neon</option>
-                      <option value="3B İllüstrasyon">3B & Anime Stüdyo</option>
+                      <option value="3B İllüstrasyon">3B Stüdyo</option>
                     </select>
                     <button
                       type="button"
                       onClick={handlePickSurpriseChatScene}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#202123] hover:bg-amber-50 dark:hover:bg-neutral-800 border border-amber-500/30 text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1 cursor-pointer transition"
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-[#1b1a18] border border-stone-200 dark:border-[#383631] text-[11px] font-medium text-stone-700 dark:text-[#d8d5cd] flex items-center gap-1 cursor-pointer transition"
                     >
                       <Sparkles className="w-3 h-3" />
-                      <span>Sürpriz Sahne</span>
+                      <span>Örnek</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCreationMode('auto')}
+                      onClick={() => {
+                        setCreationMode('auto');
+                        setSelectedModality('auto');
+                      }}
                       aria-label="Üretim Modunu Kapat"
-                      className="p-1 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
+                      className="p-1 rounded-lg text-stone-500 hover:text-stone-900 dark:hover:text-white cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -2322,81 +2879,164 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 </div>
               )}
 
+              {/* Warm Stone Composer Box matching Screenshots 195212, 195228, 195239 */}
               <div
                 ref={toolsPopoverRef}
-                className="relative rounded-3xl bg-[#f4f5f7] dark:bg-[#1e1f24] border border-neutral-200/80 dark:border-neutral-800 focus-within:border-neutral-400 dark:focus-within:border-neutral-600 transition shadow-xs"
+                className="relative rounded-2xl bg-white dark:bg-[#21201d] border border-stone-200 dark:border-[#34322e] shadow-xs focus-within:border-stone-400 dark:focus-within:border-[#4b4842] transition"
               >
-                {/* Unified Araçlar & Modlar Popover Hub */}
-                {isToolsMenuOpen && (
-                  <div
-                    role="dialog"
-                    aria-label="Araçlar, Üretim ve Akıl Yürütme Modları"
-                    data-testid="unified-tools-popover"
-                    className="absolute bottom-full left-0 right-0 sm:right-auto sm:w-[440px] mb-2.5 p-3.5 rounded-2xl bg-white dark:bg-[#18191e] border border-neutral-200 dark:border-neutral-800 shadow-xl z-40 space-y-3.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-100 dark:border-neutral-800">
-                      <div>
-                        <div className="text-xs font-bold text-neutral-900 dark:text-white">
-                          Araçlar, Medya & Muhakeme Merkezi
-                        </div>
-                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                          Görsel, video, model karşılaştırma ve derin düşünme modları
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsToolsMenuOpen(false)}
-                        aria-label="Araçlar menüsünü kapat"
-                        className="p-1.5 rounded-lg text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white transition cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                {/* Floating Modality Popover matching Screenshot 195239 */}
+                <AnimatePresence>
+                  {isModalityMenuOpen && (
+                    <motion.div
+                      ref={modalityMenuRef}
+                      initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.985 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      role="dialog"
+                      aria-label="Modality Seçimi"
+                      data-testid="modality-popover-menu"
+                      className="absolute bottom-full left-0 right-0 sm:right-auto sm:w-[340px] mb-2 rounded-2xl bg-white dark:bg-[#252421] border border-stone-200 dark:border-[#383631] shadow-2xl z-40 divide-y divide-stone-100 dark:divide-[#32302c] max-h-[min(65vh,calc(100dvh-8rem))] overflow-y-auto origin-bottom-left"
+                    >
+                      {[
+                        {
+                          id: 'video' as const,
+                          title: 'Video',
+                          desc: 'Video oluşturma ve düzenleme',
+                          icon: <PlaySquare className="w-4.5 h-4.5" />,
+                        },
+                        {
+                          id: 'image' as const,
+                          title: 'Resim',
+                          desc: 'Görüntüler oluşturun ve düzenleyin.',
+                          icon: <ImageIcon className="w-4.5 h-4.5" />,
+                        },
+                        {
+                          id: 'web' as const,
+                          title: 'Web Araması',
+                          desc: "Web'de ara",
+                          icon: <Globe className="w-4.5 h-4.5" />,
+                        },
+                        {
+                          id: 'code' as const,
+                          title: 'Kod',
+                          desc: 'Web siteleri ve uygulamalar oluşturun',
+                          icon: <Code2 className="w-4.5 h-4.5" />,
+                        },
+                        {
+                          id: 'text' as const,
+                          title: 'Metin',
+                          desc: 'Modellerle metinden metne sohbet',
+                          icon: <Type className="w-4.5 h-4.5" />,
+                        },
+                        {
+                          id: 'auto' as const,
+                          title: 'Otomatik',
+                          desc: 'Sizi doğru ulaşım yöntemine otomatik olarak yönlendirir.',
+                          icon: <Zap className="w-4.5 h-4.5" />,
+                        },
+                      ].map((item) => {
+                        const isActiveModality =
+                          (item.id === 'video' && creationMode === 'video') ||
+                          (item.id === 'image' && creationMode === 'image') ||
+                          (item.id === 'web' &&
+                            creationMode === 'auto' &&
+                            webSearchEnabled) ||
+                          (item.id === selectedModality &&
+                            creationMode === 'auto' &&
+                            !(item.id === 'auto' && webSearchEnabled));
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            data-testid={`modality-option-${item.id}`}
+                            onClick={() => {
+                              setSelectedModality(item.id);
+                              if (item.id === 'video') {
+                                setCreationMode('video');
+                                setWebSearchEnabled(false);
+                              } else if (item.id === 'image') {
+                                setCreationMode('image');
+                                setWebSearchEnabled(false);
+                              } else if (item.id === 'web') {
+                                setCreationMode('auto');
+                                setWebSearchEnabled(true);
+                              } else if (item.id === 'auto') {
+                                setCreationMode('auto');
+                                setWebSearchEnabled(false);
+                              } else {
+                                setCreationMode('auto');
+                                setWebSearchEnabled(false);
+                              }
+                              setIsModalityMenuOpen(false);
+                              composerInputRef.current?.focus();
+                            }}
+                            className="w-full px-4 py-3 flex items-center gap-3.5 text-left hover:bg-stone-100 dark:hover:bg-[#2f2e2a] transition cursor-pointer"
+                          >
+                            <span className="text-stone-600 dark:text-[#d8d5cd] shrink-0">
+                              {item.icon}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[14px] font-medium text-[#1b1a18] dark:text-[#f3f2ee] leading-snug">
+                                {item.title}
+                              </div>
+                              <div className="text-[12px] text-stone-500 dark:text-[#a8a49c] leading-snug">
+                                {item.desc}
+                              </div>
+                            </div>
+                            {isActiveModality && (
+                              <Check className="w-4 h-4 text-[#1b1a18] dark:text-[#f3f2ee] shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-                    {/* Section 1: Media & Comparison Modes */}
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                        Üretim & Karşılaştırma
+                {/* Advanced Tools & Modes Popover */}
+                <AnimatePresence>
+                  {isToolsMenuOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.985 }}
+                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                      role="dialog"
+                      aria-label="Araçlar, Üretim ve Akıl Yürütme Modları"
+                      data-testid="unified-tools-popover"
+                      className="absolute bottom-full left-0 right-0 sm:right-auto sm:w-[400px] mb-2.5 p-3.5 rounded-2xl bg-white dark:bg-[#252421] border border-stone-200 dark:border-[#383631] shadow-2xl z-40 space-y-3 max-h-[min(68vh,calc(100dvh-8rem))] overflow-y-auto origin-bottom-left"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-100 dark:border-[#34322e]">
+                        <div>
+                          <div className="text-xs font-bold text-[#1b1a18] dark:text-[#f3f2ee]">
+                            Araçlar &amp; Bağlantılar
+                          </div>
+                          <div className="text-[11px] text-stone-500 dark:text-[#a8a49c]">
+                            Dosya, karşılaştırma, derin düşünme ve uygulama bağlantıları
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setIsToolsMenuOpen(false)}
+                          aria-label="Araçlar menüsünü kapat"
+                          className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-[#32302c] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
+
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
-                            setCreationMode(
-                              creationMode === 'image' ? 'auto' : 'image'
-                            );
-                            setCompareMode(false);
                             setIsToolsMenuOpen(false);
+                            fileInputRef.current?.click();
                           }}
-                          aria-pressed={creationMode === 'image'}
-                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center gap-2 cursor-pointer text-left ${
-                            creationMode === 'image'
-                              ? 'bg-amber-500 text-neutral-950 border-amber-500'
-                              : 'bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                          }`}
+                          className="px-3 py-2 rounded-xl text-xs font-medium border bg-[#faf9f5] dark:bg-[#1e1d1b] border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#2d2c28] transition flex items-center gap-2 cursor-pointer"
                         >
-                          <ImageIcon className="w-4 h-4 shrink-0" />
-                          <span className="truncate">Görsel Üret (4K)</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCreationMode(
-                              creationMode === 'video' ? 'auto' : 'video'
-                            );
-                            setCompareMode(false);
-                            setIsToolsMenuOpen(false);
-                          }}
-                          aria-pressed={creationMode === 'video'}
-                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center gap-2 cursor-pointer text-left ${
-                            creationMode === 'video'
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                          }`}
-                        >
-                          <Video className="w-4 h-4 shrink-0" />
-                          <span className="truncate">Video Üret (Veo 3)</span>
+                          <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                          <span>Dosya Ekle</span>
                         </button>
 
                         <button
@@ -2407,36 +3047,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             setIsToolsMenuOpen(false);
                           }}
                           aria-pressed={compareMode}
-                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center gap-2 cursor-pointer text-left ${
+                          className={`px-3 py-2 rounded-xl text-xs font-medium border transition flex items-center gap-2 cursor-pointer ${
                             compareMode
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                              ? 'bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] border-transparent'
+                              : 'bg-[#faf9f5] dark:bg-[#1e1d1b] border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#2d2c28]'
                           }`}
                         >
-                          <Columns2 className="w-4 h-4 shrink-0" />
-                          <span className="truncate">Yan Yana Karşılaştır</span>
+                          <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Yan Yana Kıyasla</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsToolsMenuOpen(false);
-                            onOpenImagesView();
-                          }}
-                          className="px-3 py-2 rounded-xl text-xs font-semibold border bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition flex items-center gap-2 cursor-pointer text-left"
-                        >
-                          <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
-                          <span className="truncate">4K Medya Stüdyosu</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Section 2: Reasoning, Web Research & Prompt Enhancer */}
-                    <div className="space-y-1.5 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                      <div className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
-                        Akıl Yürütme & Araştırma
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
                           role="switch"
@@ -2444,15 +3064,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           onClick={() =>
                             setDeepReasoningEnabled(!deepReasoningEnabled)
                           }
-                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center justify-between gap-2 cursor-pointer ${
+                          className={`px-3 py-2 rounded-xl text-xs font-medium border transition flex items-center justify-between gap-2 cursor-pointer ${
                             deepReasoningEnabled
-                              ? 'bg-purple-600 text-white border-purple-600'
-                              : 'bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                              ? 'bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] border-transparent'
+                              : 'bg-[#faf9f5] dark:bg-[#1e1d1b] border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#2d2c28]'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 truncate">
-                            <Brain className="w-4 h-4 shrink-0" />
-                            <span className="truncate">Derin Düşünme</span>
+                            <Brain className="w-3.5 h-3.5 shrink-0" />
+                            <span>Derin Düşünme</span>
                           </span>
                           {deepReasoningEnabled && (
                             <Check className="w-3.5 h-3.5 shrink-0" />
@@ -2461,164 +3081,51 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                         <button
                           type="button"
-                          role="switch"
-                          aria-checked={webSearchEnabled}
-                          onClick={() => setWebSearchEnabled(!webSearchEnabled)}
-                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center justify-between gap-2 cursor-pointer ${
-                            webSearchEnabled
-                              ? 'bg-blue-600 text-white border-blue-600'
-                              : 'bg-neutral-50 dark:bg-[#202228] border-neutral-200/80 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                          }`}
+                          onClick={() => {
+                            setIsToolsMenuOpen(false);
+                            if (onOpenConnectors) {
+                              onOpenConnectors();
+                            } else {
+                              onOpenSettingsSheet?.('connectors');
+                            }
+                          }}
+                          className="px-3 py-2 rounded-xl text-xs font-medium border bg-[#faf9f5] dark:bg-[#1e1d1b] border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#2d2c28] transition flex items-center gap-2 cursor-pointer"
                         >
-                          <span className="flex items-center gap-1.5 truncate">
-                            <Globe className="w-4 h-4 shrink-0" />
-                            <span className="truncate">Web Araştırması</span>
-                          </span>
-                          {webSearchEnabled && (
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                          )}
+                          <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                          <span>Uygulama Bağla</span>
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleEnhanceInputPrompt();
-                          setIsToolsMenuOpen(false);
-                        }}
-                        disabled={!inputText.trim() || isEnhancingPrompt}
-                        className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-45 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20 transition flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {isEnhancingPrompt
-                            ? 'İstem Güçlendiriliyor...'
-                            : 'Yazılan İstemi Güçlendir (Prompt Optimizer)'}
-                        </span>
-                      </button>
-
-                      {onOpenVoiceCommands && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-100 dark:border-[#34322e]">
                         <button
                           type="button"
-                          data-testid="tools-voice-cmd-btn"
+                          onClick={() => {
+                            handleEnhanceInputPrompt();
+                            setIsToolsMenuOpen(false);
+                          }}
+                          disabled={!inputText.trim() || isEnhancingPrompt}
+                          className="flex-1 px-3 py-2 rounded-xl text-xs font-medium bg-[#faf9f5] dark:bg-[#1e1d1b] hover:bg-stone-100 dark:hover:bg-[#2d2c28] disabled:opacity-45 border border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                          <span>İstemi Güçlendir</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => {
                             setIsToolsMenuOpen(false);
-                            onOpenVoiceCommands();
+                            onOpenVoiceModal();
                           }}
-                          className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 transition flex items-center justify-center gap-2 cursor-pointer"
+                          className="px-3 py-2 rounded-xl text-xs font-medium bg-[#faf9f5] dark:bg-[#1e1d1b] hover:bg-stone-100 dark:hover:bg-[#2d2c28] border border-stone-200 dark:border-[#34322e] text-[#1b1a18] dark:text-[#f3f2ee] flex items-center gap-1.5 cursor-pointer"
                         >
                           <Mic className="w-3.5 h-3.5 shrink-0" />
-                          <span>Sesli Komut Modu (Tema, Proje, Navigasyon)</span>
+                          <span>Ses</span>
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-                    {/* Section 3: Synthesis Style */}
-                    <div className="space-y-1.5 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                      <label
-                        htmlFor="unified-synthesis-select"
-                        className="block text-[11px] font-semibold text-neutral-500 dark:text-neutral-400"
-                      >
-                        Yanıt Sentez Üslubu
-                      </label>
-                      <select
-                        id="unified-synthesis-select"
-                        value={synthesisMode}
-                        onChange={(e) =>
-                          setSynthesisMode(e.target.value as SynthesisMode)
-                        }
-                        aria-label="Sentez Modu"
-                        className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-neutral-50 dark:bg-[#202228] text-neutral-800 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700 focus:outline-hidden cursor-pointer"
-                      >
-                        {SYNTHESIS_MODES.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            Sentez: {m.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {/* Compact Active Mode Indicators (shown ONLY when at least one non-default mode is enabled) */}
-                {activeToolCount > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5">
-                    {creationMode === 'image' && (
-                      <button
-                        type="button"
-                        onClick={() => setCreationMode('auto')}
-                        className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-amber-500/25 transition whitespace-nowrap"
-                      >
-                        <ImageIcon className="w-3 h-3" />
-                        <span>Görsel Üret</span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {creationMode === 'video' && (
-                      <button
-                        type="button"
-                        onClick={() => setCreationMode('auto')}
-                        className="px-2.5 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-indigo-500/25 transition whitespace-nowrap"
-                      >
-                        <Video className="w-3 h-3" />
-                        <span>Video Üret</span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {compareMode && (
-                      <button
-                        type="button"
-                        onClick={() => setCompareMode(false)}
-                        className="px-2.5 py-0.5 rounded-lg bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-indigo-500/25 transition whitespace-nowrap"
-                      >
-                        <Columns2 className="w-3 h-3" />
-                        <span>Karşılaştır</span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {deepReasoningEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => setDeepReasoningEnabled(false)}
-                        className="px-2.5 py-0.5 rounded-lg bg-purple-500/15 text-purple-700 dark:text-purple-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-purple-500/25 transition whitespace-nowrap"
-                      >
-                        <Brain className="w-3 h-3" />
-                        <span>Derin Düşünme</span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {webSearchEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => setWebSearchEnabled(false)}
-                        className="px-2.5 py-0.5 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-blue-500/25 transition whitespace-nowrap"
-                      >
-                        <Globe className="w-3 h-3" />
-                        <span>Web Araştırması</span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {synthesisMode !== 'standart' && (
-                      <button
-                        type="button"
-                        onClick={() => setSynthesisMode('standart')}
-                        className="px-2.5 py-0.5 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-neutral-300/70 dark:hover:bg-neutral-700 transition whitespace-nowrap"
-                      >
-                        <span>
-                          Sentez:{' '}
-                          {SYNTHESIS_MODES.find((m) => m.id === synthesisMode)
-                            ?.label || synthesisMode}
-                        </span>
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <form
-                  onSubmit={handleSubmit}
-                  className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-[28px] bg-white/90 dark:bg-[#23242b]/95 backdrop-blur-md border border-neutral-200/90 dark:border-neutral-700/70 shadow-[0_8px_30px_rgb(0,0,0,0.06)] dark:shadow-[0_10px_32px_rgb(0,0,0,0.35)] focus-within:border-indigo-500/70 focus-within:ring-2 focus-within:ring-indigo-500/15 transition-all"
-                >
+                <form onSubmit={handleSubmit} className="flex flex-col">
                   <input
                     type="file"
                     ref={fileInputRef}
@@ -2627,41 +3134,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     }}
                     className="hidden"
                   />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-11 h-11 sm:w-9 sm:h-9 rounded-2xl flex items-center justify-center text-neutral-700 dark:text-neutral-200 bg-neutral-100/80 dark:bg-neutral-800/80 hover:bg-neutral-200 dark:hover:bg-neutral-700 active:scale-95 transition cursor-pointer shrink-0"
-                    aria-label="Dosya veya Resim Ekle"
-                    title="Dosya veya Görsel Ekle"
-                  >
-                    <Plus className="w-4.5 h-4.5 stroke-[2.2]" />
-                  </button>
 
-                  <button
-                    type="button"
-                    data-testid="open-composer-tools-btn"
-                    onClick={() => setIsToolsMenuOpen((prev) => !prev)}
-                    aria-expanded={isToolsMenuOpen}
-                    aria-haspopup="dialog"
-                    aria-label="Üretim, Muhakeme ve Sentez Araçları"
-                    title="Görsel, Video, Derin Düşünme, Web Araştırması ve Sentez Araçları"
-                    className={`w-11 h-11 sm:w-auto sm:h-9 sm:px-3 rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
-                      isToolsMenuOpen || activeToolCount > 0
-                        ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-sm shadow-indigo-500/25'
-                        : 'bg-neutral-100/90 dark:bg-[#2c2d36] text-neutral-700 dark:text-neutral-200 border border-neutral-200/70 dark:border-neutral-700/80 hover:bg-neutral-200/80 dark:hover:bg-neutral-700'
-                    }`}
-                  >
-                    <SlidersHorizontal className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Araçlar</span>
-                    {activeToolCount > 0 && (
-                      <span className="hidden sm:inline font-mono text-[11px] tabular-nums">
-                        ({activeToolCount})
-                      </span>
-                    )}
-                  </button>
-
-                  <input
-                    type="text"
+                  <textarea
+                    ref={composerInputRef}
+                    rows={1}
                     value={inputText}
                     onChange={(e) => {
                       setInputText(e.target.value);
@@ -2673,392 +3149,224 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         onTypingActivity?.(false);
                       }, 1200);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (inputText.trim() || attachedFile) {
+                          handleSubmit(e as unknown as React.FormEvent);
+                        }
+                      }
+                    }}
                     placeholder={
                       creationMode === 'image'
-                        ? 'Üretilecek fotoğrafı tarif edin...'
+                        ? 'Üretilecek görseli tarif edin...'
                         : creationMode === 'video'
                         ? 'Üretilecek video sahnesini tarif edin...'
                         : compareMode
-                        ? `${LUXO_MODELS[compareModelA].name} vs ${LUXO_MODELS[compareModelB].name}...`
-                        : "Luxo AI'ya sor..."
+                        ? `${LUXO_MODELS[compareModelA]?.name || compareModelA} vs ${LUXO_MODELS[compareModelB]?.name || compareModelB}...`
+                        : 'Ask anything...'
                     }
                     disabled={isStreaming}
-                    className="flex-1 min-w-0 bg-transparent text-sm text-neutral-900 dark:text-white placeholder:text-neutral-500 dark:placeholder:text-neutral-400 focus:outline-hidden py-2 px-1.5"
+                    className="w-full min-h-[48px] max-h-40 resize-none bg-transparent text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#7a766e] focus:outline-hidden px-4 pt-3.5 pb-2.5"
                   />
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const SpeechRec =
-                        (
-                          window as unknown as {
-                            SpeechRecognition?: unknown;
-                            webkitSpeechRecognition?: unknown;
-                          }
-                        ).SpeechRecognition ||
-                        (window as unknown as { webkitSpeechRecognition?: unknown })
-                          .webkitSpeechRecognition;
-                      if (!SpeechRec) {
-                        onOpenVoiceModal();
-                        return;
-                      }
-                      if (isRecording) {
-                        setIsRecording(false);
-                        return;
-                      }
-                      const rec = new (SpeechRec as new () => {
-                        lang: string;
-                        onstart: () => void;
-                        onresult: (e: { results: { transcript: string }[][] }) => void;
-                        onend: () => void;
-                        onerror: () => void;
-                        start: () => void;
-                      })();
-                      rec.lang = 'tr-TR';
-                      rec.onstart = () => {
-                        setIsRecording(true);
-                        showToast('Dinleniyor... Konuşun.');
-                      };
-                      rec.onresult = (ev) => {
-                        const transcript = ev.results[0][0].transcript;
-                        setInputText((prev) =>
-                          prev ? `${prev} ${transcript}` : transcript
-                        );
-                      };
-                      rec.onend = () => setIsRecording(false);
-                      rec.onerror = () => {
-                        setIsRecording(false);
-                        showToast('Ses algılanamadı, Canlı Ses Stüdyosu açılabilir.');
-                      };
-                      rec.start();
-                    }}
-                    className={`w-11 h-11 sm:w-9 sm:h-9 rounded-2xl flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0 ${
-                      isRecording
-                        ? 'text-red-500 bg-red-100 dark:bg-red-900/30 ring-2 ring-red-400/40'
-                        : 'text-neutral-700 dark:text-neutral-200 bg-neutral-100/80 dark:bg-neutral-800/80 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-                    }`}
-                    aria-label="Mikrofon"
-                  >
-                    <Mic className="w-4.5 h-4.5 stroke-[1.9]" />
-                  </button>
-
-                  {isStreaming && onStopGenerating ? (
-                    <button
-                      type="button"
-                      data-testid="stop-generating-btn"
-                      onClick={onStopGenerating}
-                      className="h-11 sm:h-9 px-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
-                      aria-label="Üretimi Durdur"
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span className="hidden sm:inline">Durdur</span>
-                    </button>
-                  ) : (
-                    inputText.trim() && (
+                  <div className="px-2 sm:px-3 py-2 border-t border-stone-100 dark:border-[#2c2b27] flex items-center justify-between gap-1 sm:gap-2">
+                    <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0 shrink">
                       <button
-                        type="submit"
-                        data-testid="chat-send-btn"
-                        disabled={isStreaming}
-                        className="w-11 h-11 sm:w-9 sm:h-9 rounded-2xl bg-violet-600 hover:bg-violet-700 text-white shadow-sm flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
-                        aria-label="Gönder"
+                        type="button"
+                        data-testid="open-composer-tools-btn"
+                        onClick={() => {
+                          setIsToolsMenuOpen((prev) => !prev);
+                          setIsModalityMenuOpen(false);
+                        }}
+                        aria-expanded={isToolsMenuOpen}
+                        aria-label={
+                          workspaceMode === 'ajan'
+                            ? 'Araçlar ve Bağlantılar'
+                            : 'Dosya Ekle ve Araçlar'
+                        }
+                        title={
+                          workspaceMode === 'ajan'
+                            ? 'Araçlar ve Bağlantılar'
+                            : 'Dosya Ekle, Karşılaştırma ve Derin Düşünme'
+                        }
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 ${
+                          isToolsMenuOpen || activeToolCount > 0
+                            ? 'bg-stone-200/80 dark:bg-[#34322e] text-[#1b1a18] dark:text-white'
+                            : 'text-stone-600 dark:text-[#b5b1a8] hover:text-stone-900 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-[#2b2a26]'
+                        }`}
                       >
-                        <Send className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                        {workspaceMode === 'ajan' ? (
+                          <LayoutGrid className="w-4 h-4" />
+                        ) : (
+                          <Plus className="w-4.5 h-4.5" />
+                        )}
                       </button>
-                    )
-                  )}
 
-                  {onOpenVoiceCommands && (
-                    <button
-                      type="button"
-                      data-testid="composer-voice-cmd-btn"
-                      onClick={onOpenVoiceCommands}
-                      className="hidden sm:flex items-center gap-1.5 px-3 h-9 rounded-2xl bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
-                      aria-label="Sesli Komut Modu"
-                      title="Sesli Komut Modu (Doğal dil ile tema, proje ve gezinme komutları)"
-                    >
-                      <Mic className="w-3.5 h-3.5 shrink-0" />
-                      <span className="hidden md:inline">Komut</span>
-                    </button>
-                  )}
+                      {/* Mode Selector: Ajan / Sohbet */}
+                      <div ref={modeDropdownRef} className="relative shrink-0">
+                        <button
+                          type="button"
+                          data-testid="workspace-mode-toggle-btn"
+                          onClick={() => setIsModeDropdownOpen((prev) => !prev)}
+                          className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-1 rounded-lg text-[12.5px] sm:text-[13px] font-medium text-stone-700 dark:text-[#d8d5cd] hover:bg-stone-100 dark:hover:bg-[#2b2a26] transition cursor-pointer whitespace-nowrap"
+                        >
+                          <span>
+                            {workspaceMode === 'ajan' ? 'Ajan' : 'Sohbet'}
+                          </span>
+                          <ChevronDown className="w-3.5 h-3.5 opacity-75" />
+                        </button>
 
-                  <button
-                    type="button"
-                    onClick={onOpenVoiceModal}
-                    className="w-11 h-11 sm:w-10 sm:h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white flex items-center justify-center transition active:scale-95 cursor-pointer shadow-sm shadow-blue-600/25 shrink-0"
-                    aria-label="Canlı Sesli Sohbet"
-                    title="Canlı Ses Stüdyosu (10 Ses)"
-                  >
-                    <div className="flex items-center gap-0.5">
-                      <span className="w-0.5 h-3 bg-white rounded-full" />
-                      <span className="w-0.5 h-4 bg-white rounded-full" />
-                      <span className="w-0.5 h-2.5 bg-white rounded-full" />
-                      <span className="w-0.5 h-3.5 bg-white rounded-full" />
+                        {isModeDropdownOpen && (
+                          <div className="absolute bottom-full left-0 mb-2 w-40 rounded-xl bg-white dark:bg-[#252421] border border-stone-200 dark:border-[#383631] shadow-xl py-1 z-40">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWorkspaceMode('ajan');
+                                setIsModeDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#302e2a] cursor-pointer"
+                            >
+                              <span>Ajan</span>
+                              {workspaceMode === 'ajan' && (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWorkspaceMode('sohbet');
+                                setIsModeDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-2 text-left text-[13px] flex items-center justify-between text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-100 dark:hover:bg-[#302e2a] cursor-pointer"
+                            >
+                              <span>Sohbet</span>
+                              {workspaceMode === 'sohbet' && (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Modality Popover Trigger */}
+                      {workspaceMode === 'sohbet' && (
+                        <button
+                          type="button"
+                          data-testid="open-modality-menu-btn"
+                          onClick={() => {
+                            setIsModalityMenuOpen((prev) => !prev);
+                            setIsToolsMenuOpen(false);
+                          }}
+                          aria-expanded={isModalityMenuOpen}
+                          aria-label="Modality ve Araç Modu"
+                          className={`inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-1 rounded-lg text-[13px] font-medium transition cursor-pointer shrink-0 ${
+                            isModalityMenuOpen ||
+                            creationMode !== 'auto' ||
+                            webSearchEnabled ||
+                            selectedModality !== 'auto'
+                              ? 'bg-stone-200/80 dark:bg-[#34322e] text-[#1b1a18] dark:text-white'
+                              : 'text-stone-600 dark:text-[#b5b1a8] hover:bg-stone-100 dark:hover:bg-[#2b2a26]'
+                          }`}
+                        >
+                          {creationMode === 'video' ? (
+                            <PlaySquare className="w-3.5 h-3.5" />
+                          ) : creationMode === 'image' ? (
+                            <ImageIcon className="w-3.5 h-3.5" />
+                          ) : webSearchEnabled ? (
+                            <Globe className="w-3.5 h-3.5" />
+                          ) : selectedModality === 'code' ? (
+                            <Code2 className="w-3.5 h-3.5" />
+                          ) : selectedModality === 'text' ? (
+                            <Type className="w-3.5 h-3.5" />
+                          ) : (
+                            <Zap className="w-3.5 h-3.5" />
+                          )}
+                          <ChevronDown
+                            className={`w-3 h-3 transition-transform ${
+                              isModalityMenuOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
                     </div>
-                  </button>
+
+                    <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink justify-end">
+                      <ModelSelectorDropdown
+                        activeModelId={activeModelId}
+                        onSelectModel={onSelectModel}
+                        user={user}
+                        providerStatus={providerStatus}
+                        providerEnvMap={providerEnvMap}
+                        tokenOverrides={tokenOverrides}
+                        dailyTokenUsage={dailyTokenUsage}
+                        catalogModels={catalogModels}
+                        zeroCostEnabled={zeroCostEnabled}
+                        favoriteModelIds={favoriteModelIds}
+                        recentModelIds={recentModelIds}
+                        onOpenUpgradeModal={onOpenUpgradeModal}
+                        onOpenExtendedCatalog={onOpenExtendedCatalog}
+                        onOpenProviderSettings={onOpenProviderSettings}
+                        onTestModel={onTestModel}
+                        onValidateModels={onValidateModels}
+                        showExtendedCatalog={showExtendedCatalog}
+                        isCatalogUnlocked={isCatalogUnlocked}
+                        compact
+                        borderless
+                        openUpward
+                        testIdPrefix="composer-model-selector"
+                      />
+
+                      {isStreaming && onStopGenerating ? (
+                        <button
+                          type="button"
+                          data-testid="stop-generating-btn"
+                          onClick={onStopGenerating}
+                          className="w-8 h-8 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+                          aria-label="Üretimi Durdur"
+                        >
+                          <Square className="w-3 h-3 fill-current" />
+                        </button>
+                      ) : (
+                        (inputText.trim() || attachedFile) && (
+                          <button
+                            type="submit"
+                            data-testid="chat-send-btn"
+                            disabled={isStreaming}
+                            className="w-8 h-8 rounded-full bg-[#1b1a18] dark:bg-[#f3f2ee] text-white dark:text-[#1b1a18] hover:opacity-90 flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0"
+                            aria-label="Gönder"
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
                 </form>
               </div>
             </div>
           )}
 
-          {/* Subtle Firestore Cloud Sync Indicator */}
-          <div className="mt-1.5 min-h-[18px] flex items-center justify-center pointer-events-none select-none">
-            <div
-              data-testid="cloud-sync-indicator"
-              role="status"
-              aria-live="polite"
-              aria-hidden={!cloudSyncVisible}
-              className={`inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-500 dark:text-neutral-400 transition-all duration-300 ${
-                cloudSyncVisible
-                  ? 'opacity-100 translate-y-0'
-                  : 'opacity-0 translate-y-1'
-              }`}
-            >
-              <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>Saved to Cloud</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {showModelModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Luxo AI Modelleri"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowModelModal(false);
-          }}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-2xl bg-white dark:bg-[#202123] rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-neutral-200 dark:border-neutral-700 flex flex-col max-h-[88vh]">
-            <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                  <LuxoLogo className="w-4 h-4 text-white" size={16} />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-neutral-900 dark:text-white leading-tight">
-                    Açık Modeller ({totalModelCount} Güçlü AI)
-                  </h3>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Claude 5.5 / Fable 5.2, GPT-Astra, ChatGPT-5.2, Sol, Luna &amp; Gemini 4 Serisi
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowModelModal(false)}
-                className="p-1.5 rounded-full text-neutral-400 hover:text-black dark:hover:text-white cursor-pointer"
-                aria-label="Model Seçimini Kapat"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-2.5 mb-3 shrink-0">
-              <div className="relative">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={modelSearchQuery}
-                  onChange={(e) => setModelSearchQuery(e.target.value)}
-                  placeholder="Açık modellerde ara (Örn: Claude 5.5, Fable, GPT-Astra, Gemini 4, Sol, Luna)..."
-                  aria-label="Yapay zeka modeli ara"
-                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-neutral-100 dark:bg-[#18181b] border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-hidden focus:border-indigo-500"
-                />
-                {modelSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setModelSearchQuery('')}
-                    aria-label="Aramayı temizle"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {LUXO_MODEL_CATEGORIES.filter(
-                  (cat) =>
-                    cat === 'Tümü' ||
-                    selectableModelIds.some((id) => LUXO_MODELS[id]?.category === cat)
-                ).map((cat) => {
-                  const activeCat = modelCategoryFilter === cat;
-                  const count =
-                    cat === 'Tümü'
-                      ? selectableModelIds.length
-                      : selectableModelIds.filter(
-                          (id) => LUXO_MODELS[id]?.category === cat
-                        ).length;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setModelCategoryFilter(cat)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
-                        activeCat
-                          ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'bg-neutral-100 dark:bg-[#18181b] text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {cat} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4 overflow-y-auto pr-1 flex-1">
-              {selectableModelIds
-                .filter((mId) => {
-                  const m = LUXO_MODELS[mId];
-                  if (
-                    modelCategoryFilter !== 'Tümü' &&
-                    m.category !== modelCategoryFilter
-                  ) {
-                    return false;
-                  }
-                  if (modelSearchQuery.trim()) {
-                    const q = modelSearchQuery.toLowerCase();
-                    return (
-                      m.name.toLowerCase().includes(q) ||
-                      m.badge.toLowerCase().includes(q) ||
-                      m.description.toLowerCase().includes(q) ||
-                      m.capabilities.some((c) => c.toLowerCase().includes(q))
-                    );
-                  }
-                  return true;
-                })
-                .map((mId) => {
-                  const m = LUXO_MODELS[mId];
-                  const avail = isModelExecutableWithProviders(
-                    mId,
-                    providerStatus,
-                    user,
-                    m.allowGuest !== false
-                  );
-                  const limits = getEffectiveModelTokenLimits(
-                    mId,
-                    tokenOverrides
-                  );
-                  const isSelected = activeModelId === mId;
-                  return (
-                    <button
-                      key={mId}
-                      type="button"
-                      onClick={() => {
-                        if (avail.unlocked) {
-                          onSelectModel(mId);
-                          setShowModelModal(false);
-                          showToast(`${m.name} modeli seçildi.`);
-                        } else {
-                          setShowModelModal(false);
-                          if (avail.reason === 'guest_restricted') {
-                            onOpenAuthModal();
-                            showToast(
-                              `${m.name} modelini kullanabilmek için Google ile giriş yapın.`
-                            );
-                          } else if (avail.reason === 'tier_locked') {
-                            onOpenUpgradeModal();
-                          } else {
-                            onOpenProviderSettings?.();
-                            showToast(
-                              `${m.name} kilitli: ${avail.reasonLabelTr}`
-                            );
-                          }
-                        }
-                      }}
-                      className={`w-full flex items-start gap-3 p-3 rounded-2xl text-left transition cursor-pointer border ${
-                        isSelected
-                          ? 'border-neutral-900 dark:border-white bg-neutral-100/80 dark:bg-neutral-800/70'
-                          : avail.unlocked
-                          ? 'border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800/50'
-                          : 'border-neutral-200/70 dark:border-neutral-800/70 opacity-75 hover:opacity-100'
-                      }`}
-                    >
-                      <ModelBrandAvatar
-                        name={m.name}
-                        logoUrl={m.logoUrl}
-                        provider={m.provider}
-                        modelId={m.id}
-                        accentColor={m.accentColor}
-                        sizeClass="w-9 h-9 rounded-xl mt-0.5"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
-                            {m.name}
-                          </span>
-                          {isSelected ? (
-                            <Check className="w-3.5 h-3.5 text-neutral-900 dark:text-white shrink-0" />
-                          ) : !avail.unlocked ? (
-                            <Lock className="w-3 h-3 text-amber-500 shrink-0" />
-                          ) : null}
-                        </div>
-                        <div className="flex items-center justify-between gap-1.5 mt-0.5 tabular-nums">
-                          <span className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 truncate">
-                            {PROVIDER_META[m.provider]?.shortLabel} · {formatTokenCount(limits.maxInputTokens)} /{' '}
-                            {formatTokenCount(limits.maxOutputTokens)}
-                          </span>
-                          <span
-                            className={`text-[10px] font-medium shrink-0 ${
-                              avail.unlocked
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {avail.reasonLabelTr}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 line-clamp-2 leading-snug">
-                          {m.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 shrink-0">
-              {onOpenExtendedCatalog && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModelModal(false);
-                    onOpenExtendedCatalog();
-                  }}
-                  className="w-full py-2.5 px-4 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 font-semibold rounded-full text-xs sm:text-sm shadow-xs transition flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Lock className="w-3.5 h-3.5 text-amber-400 dark:text-amber-600" />
-                  <span>
-                    Diğer Modeller (Ayarlar · {EXTENDED_CATALOG_MODEL_IDS.length})
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowModelModal(false);
-                  onOpenUpgradeModal();
-                }}
-                className={`w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-full text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2 cursor-pointer ${
-                  onOpenExtendedCatalog ? '' : 'sm:col-span-2'
+          {!isEmptyState && (
+            <div className="mt-1.5 min-h-[18px] flex items-center justify-center pointer-events-none select-none">
+              <div
+                data-testid="cloud-sync-indicator"
+                role="status"
+                aria-live="polite"
+                aria-hidden={!cloudSyncVisible}
+                className={`inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-500 dark:text-[#9b978e] transition-all duration-300 ${
+                  cloudSyncVisible
+                    ? 'opacity-100 translate-y-0'
+                    : 'opacity-0 translate-y-1'
                 }`}
               >
-                <LuxoLogo className="w-4 h-4 text-white" size={16} />
-                <span>
-                  {user.isUnlockedDev
-                    ? 'VIP Dev Plus & Go Aktif'
-                    : user.isUnlockedDevHelper
-                    ? "Go Aktif - Plus'a Yükselt"
-                    : 'Planı Yükselt'}
-                </span>
-              </button>
+                <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Saved to Cloud</span>
+              </div>
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isValidSecretEnvVarName,
+  normalizeOpenAiBaseUrls,
   validateCustomProviderUrl,
 } from './ssrfGuard';
 
@@ -36,3 +37,24 @@ test('isValidSecretEnvVarName accepts env var names and rejects raw API keys', (
   assert.equal(isValidSecretEnvVarName('sk-live-secret123456'), false);
   assert.equal(isValidSecretEnvVarName('AIzaSyExampleKey'), false);
 });
+
+test('normalizeOpenAiBaseUrls supports root URLs, /v1 URLs, and blocks private addresses', () => {
+  const fromRoot = normalizeOpenAiBaseUrls('https://api.freellm.example/');
+  assert.equal(fromRoot.valid, true);
+  assert.equal(fromRoot.v1BaseUrl, 'https://api.freellm.example/v1');
+  assert.equal(fromRoot.modelsEndpoint, 'https://api.freellm.example/v1/models');
+  assert.equal(fromRoot.chatCompletionsEndpoint, 'https://api.freellm.example/v1/chat/completions');
+  assert.equal(fromRoot.imagesGenerationsEndpoint, 'https://api.freellm.example/v1/images/generations');
+
+  const fromV1 = normalizeOpenAiBaseUrls('https://api.freellm.example/v1/');
+  assert.equal(fromV1.valid, true);
+  assert.equal(fromV1.modelsEndpoint, 'https://api.freellm.example/v1/models');
+
+  const fromChatSuffix = normalizeOpenAiBaseUrls('https://api.freellm.example/v1/chat/completions');
+  assert.equal(fromChatSuffix.valid, true);
+  assert.equal(fromChatSuffix.imagesGenerationsEndpoint, 'https://api.freellm.example/v1/images/generations');
+
+  const blocked = normalizeOpenAiBaseUrls('https://127.0.0.1/v1');
+  assert.equal(blocked.valid, false);
+});
+

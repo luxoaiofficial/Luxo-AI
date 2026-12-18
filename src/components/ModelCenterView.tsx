@@ -4,6 +4,7 @@ import {
   Lock,
   MessageSquare,
   PanelLeft,
+  RefreshCw,
   Search,
   ShieldCheck,
   Star,
@@ -22,6 +23,13 @@ import {
 import { formatTokenCount } from '../utils/tokenLimitsEngine';
 import { ModelBrandAvatar } from './LuxoLogo';
 
+interface FreeLlmStatusSummary {
+  configured: boolean;
+  syncedCount: number;
+  lastSyncedAt?: number;
+  lastError?: string;
+}
+
 interface ModelCenterViewProps {
   catalogModels: CatalogModelEntry[];
   providers: PlatformProviderConfig[];
@@ -32,6 +40,12 @@ interface ModelCenterViewProps {
   onLaunchArenaWithModel: (modelId: string) => void;
   onOpenSidebar: () => void;
   onBackHome: () => void;
+  freeLlmStatus?: FreeLlmStatusSummary;
+  onSyncFreeLlm?: () => Promise<{
+    ok: boolean;
+    syncedCount?: number;
+    error?: string;
+  }>;
 }
 
 function formatPricingLabel(status: string): string {
@@ -61,6 +75,8 @@ export const ModelCenterView: React.FC<ModelCenterViewProps> = ({
   onLaunchArenaWithModel,
   onOpenSidebar,
   onBackHome,
+  freeLlmStatus,
+  onSyncFreeLlm,
 }) => {
   const [search, setSearch] = useState('');
   const [providerFilter, setProviderFilter] = useState('all');
@@ -70,6 +86,31 @@ export const ModelCenterView: React.FC<ModelCenterViewProps> = ({
   const [onlyExecutable, setOnlyExecutable] = useState(false);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [sortBy, setSortBy] = useState<CatalogSortMode>('recent');
+  const [isSyncingFreeLlm, setIsSyncingFreeLlm] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+
+  const freeLlmCatalogCount = useMemo(
+    () => catalogModels.filter((m) => m.providerId === 'freellm').length,
+    [catalogModels]
+  );
+
+  const handleRefreshFreeLlm = async () => {
+    if (!onSyncFreeLlm || isSyncingFreeLlm) return;
+    setIsSyncingFreeLlm(true);
+    setSyncMessage(null);
+    try {
+      const res = await onSyncFreeLlm();
+      if (res.ok) {
+        setSyncMessage(`${res.syncedCount ?? freeLlmCatalogCount} FreeLLM modeli senkronize edildi.`);
+      } else {
+        setSyncMessage(res.error || 'FreeLLM senkronizasyonu tamamlanamadı.');
+      }
+    } catch {
+      setSyncMessage('FreeLLM sunucu bağlantısı kurulamadı.');
+    } finally {
+      setIsSyncingFreeLlm(false);
+    }
+  };
 
   const allCapabilities = useMemo(() => {
     const caps = new Set<string>();
@@ -178,6 +219,71 @@ export const ModelCenterView: React.FC<ModelCenterViewProps> = ({
               Show Zero-Cost Safe
             </button>
           </div>
+
+          {onSyncFreeLlm && (
+            <div
+              data-testid="freellm-sync-card"
+              className="p-4 rounded-xl bg-white dark:bg-[#111420] border border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <img
+                  src="/logos/freellm.svg"
+                  alt="FreeLLM API"
+                  className="w-8 h-8 rounded-lg shrink-0"
+                />
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                    <span>FreeLLM API Otomatik Katalog</span>
+                    <span className="text-[11px] font-mono tabular-nums text-teal-600 dark:text-teal-400">
+                      {freeLlmStatus?.configured
+                        ? `Bağlı · ${freeLlmCatalogCount} model`
+                        : 'Secret Bekleniyor'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {syncMessage ||
+                      freeLlmStatus?.lastError ||
+                      (freeLlmStatus?.configured
+                        ? 'Sunucudaki v1/models uç noktasından tüm FreeLLM modelleri misafirler dahil ücretsiz kullanıma senkronize edilir.'
+                        : 'Sunucu Secrets ayarlarına FREELLM_BASE_URL ve FREELLM_API_KEY eklendiğinde tüm FreeLLM modelleri otomatik yayınlanır.')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {freeLlmCatalogCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProviderFilter((prev) =>
+                        prev === 'freellm' ? 'all' : 'freellm'
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                      providerFilter === 'freellm'
+                        ? 'border-teal-500 bg-teal-500/10 text-teal-600 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#181c2b] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    FreeLLM Filtrele ({freeLlmCatalogCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="freellm-sync-btn"
+                  disabled={isSyncingFreeLlm}
+                  onClick={handleRefreshFreeLlm}
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isSyncingFreeLlm ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {isSyncingFreeLlm ? 'Senkronize Ediliyor...' : 'FreeLLM Modellerini Yenile'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Search & Filters */}
           <div className="p-4 rounded-xl bg-white dark:bg-[#111420] border border-slate-200 dark:border-slate-800/80 space-y-3">

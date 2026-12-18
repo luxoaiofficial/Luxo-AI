@@ -97,7 +97,7 @@ export const V2StudiosView: React.FC<V2StudiosViewProps> = ({
   const [astPrompt, setAstPrompt] = useState('');
   const [astModelId, setAstModelId] = useState(
     catalogModels.find((m) => m.executable && m.zeroCostAllowed)?.id ||
-      'gemini-2.5-flash'
+      'gemini-3-1-flash-lite'
   );
   const [astTemp, setAstTemp] = useState(0.6);
 
@@ -1132,7 +1132,7 @@ export const V2StudiosView: React.FC<V2StudiosViewProps> = ({
                   e.preventDefault();
                   if (!newWfName.trim() || !newWfStep1.trim()) return;
                   const defaultModel =
-                    readyModels[0]?.id || 'gemini-2.5-flash';
+                    readyModels[0]?.id || 'gemini-3-1-flash-lite';
                   const steps: WorkflowStepDef[] = [
                     {
                       id: `step_1_${Date.now()}`,

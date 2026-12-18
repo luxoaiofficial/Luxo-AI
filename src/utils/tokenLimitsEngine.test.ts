@@ -49,14 +49,14 @@ test('isModelExecutableWithProviders locks all unconfigured providers and only a
     isModelExecutableWithProviders('gemini-4-hydrogen', googleOnly).unlocked,
     true
   );
-  // Broken/experimental google aliases stay locked
+  // Paid Gemini 4 models unlock when Google API key is active
   assert.equal(
     isModelExecutableWithProviders('gemini-4-neon', googleOnly).unlocked,
-    false
+    true
   );
   assert.equal(
     isModelExecutableWithProviders('gemini-4-argon', googleOnly).unlocked,
-    false
+    true
   );
   // Non-Google vendors stay locked when only GEMINI_API_KEY is configured
   assert.equal(

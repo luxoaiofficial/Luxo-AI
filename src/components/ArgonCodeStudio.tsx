@@ -26,7 +26,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { CodeSnapshot, LuxoModelId } from '../types/luxo';
+import { CatalogModelEntry, CodeSnapshot, LuxoModelId } from '../types/luxo';
 import { computeSideBySideDiff } from '../utils/codeDiffEngine';
 import {
   CollabParticipant,
@@ -42,6 +42,7 @@ interface ArgonCodeStudioProps {
   initialCode?: string;
   initialLang?: string;
   onSendCodeToChat: (prompt: string) => void;
+  catalogModels?: CatalogModelEntry[];
   sharedCode?: CollabSharedCode;
   participants?: CollabParticipant[];
   isCollabConnected?: boolean;
@@ -469,6 +470,7 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
   initialCode,
   initialLang,
   onSendCodeToChat,
+  catalogModels = [],
   sharedCode,
   participants = [],
   isCollabConnected = false,
@@ -522,8 +524,7 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
   const [autoRun, setAutoRun] = useState(true);
   const [showOpenSourceModal, setShowOpenSourceModal] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
-  const [codeModelId, setCodeModelId] =
-    useState<LuxoModelId>('gemini-4-argon');
+  const [codeModelId, setCodeModelId] = useState<string>('gemini-4-argon');
   const [isGenerating, setIsGenerating] = useState(false);
   const [consoleLogs, setConsoleLogs] = useState<string[]>([
     '[INFO] Açık Kaynak Argon Kod Stüdyosu (MIT) · Canlı Ortak Kod & Gemini 4 Argon hazır.',
@@ -531,6 +532,16 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
   const [previewKey, setPreviewKey] = useState(0);
   const [copied, setCopied] = useState(false);
   const [licenseCopied, setLicenseCopied] = useState(false);
+
+  const freeLlmCodeModels = useMemo(() => {
+    return catalogModels
+      .filter((m) => m.providerId === 'freellm' && m.enabled !== false && m.executable)
+      .sort((a, b) => {
+        const aCode = a.capabilities.includes('Code') ? 0 : a.capabilities.includes('Reasoning') ? 1 : 2;
+        const bCode = b.capabilities.includes('Code') ? 0 : b.capabilities.includes('Reasoning') ? 1 : 2;
+        return aCode - bCode;
+      });
+  }, [catalogModels]);
 
   // Voice-to-Code Microphone state
   const [isListeningVoice, setIsListeningVoice] = useState(false);
@@ -890,13 +901,35 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
           stream: false,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const engineName =
+        catalogModels.find((m) => m.id === codeModelId)?.name ||
+        LUXO_MODELS[codeModelId as LuxoModelId]?.name ||
+        codeModelId;
+
+      if (!res.ok || data?.error) {
+        const errMsg =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : `HTTP ${res.status}`;
+        setConsoleLogs((prev) => [
+          ...prev,
+          `[HATA] ${engineName} yanıt veremedi: ${errMsg}`,
+        ]);
+        return;
+      }
+
+      const rawText = typeof data.text === 'string' ? data.text : '';
       const match = /```(?:html|javascript|typescript|js)?\n([\s\S]*?)```/.exec(
-        data.text || ''
+        rawText
       );
-      const engineName = LUXO_MODELS[codeModelId]?.name || codeModelId;
-      if (match && match[1]) {
-        const extracted = match[1].trim();
+      const extracted = match && match[1]
+        ? match[1].trim()
+        : rawText.trim().startsWith('<')
+        ? rawText.trim()
+        : '';
+
+      if (extracted) {
         if (extracted.startsWith('<')) {
           setStudioMode('web');
           setActiveTab('html');
@@ -929,7 +962,7 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
       } else {
         setConsoleLogs((prev) => [
           ...prev,
-          `[INFO] ${engineName} önerisi hazırlandı.`,
+          `[INFO] ${engineName}: ${rawText.slice(0, 240) || 'Yanıt alındı.'}`,
         ]);
       }
     } catch {
@@ -1081,9 +1114,7 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  isCollabConnected
-                    ? 'bg-emerald-500 animate-pulse'
-                    : 'bg-amber-500'
+                  isCollabConnected ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
               />
               <Users className="w-3.5 h-3.5" />
@@ -1444,17 +1475,30 @@ export const ArgonCodeStudio: React.FC<ArgonCodeStudioProps> = ({
             <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 hidden sm:block" />
             <select
               value={codeModelId}
-              onChange={(e) => setCodeModelId(e.target.value as LuxoModelId)}
+              onChange={(e) => setCodeModelId(e.target.value)}
               aria-label="Kod Üretim Motoru"
-              className="px-2 py-1 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-semibold text-emerald-300 focus:outline-hidden cursor-pointer shrink-0"
+              className="px-2 py-1 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-semibold text-emerald-300 focus:outline-hidden cursor-pointer shrink-0 max-w-[190px] truncate"
             >
-              <option value="gemini-4-argon">Gemini 4 Argon</option>
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
-              <option value="claude-4-sonnet">Claude 4 Sonnet</option>
-              <option value="chatgpt-5-omni">ChatGPT-5o Omni</option>
-              <option value="deepseek-r2">DeepSeek R2</option>
-              <option value="qwen-3-max">Qwen 3 Max Coder</option>
-              <option value="luxo-argon">Luxo-Argon</option>
+              <optgroup label="Yerleşik Motorlar">
+                <option value="gemini-4-argon">Gemini 4 Argon</option>
+                <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+                <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+                <option value="gemini-4-neon">Gemini 4 Neon</option>
+                <option value="claude-4-sonnet">Claude 4 Sonnet</option>
+                <option value="chatgpt-5-omni">ChatGPT-5o Omni</option>
+                <option value="deepseek-r2">DeepSeek R2</option>
+                <option value="qwen-3-max">Qwen 3 Max Coder</option>
+                <option value="luxo-argon">Luxo-Argon</option>
+              </optgroup>
+              {freeLlmCodeModels.length > 0 && (
+                <optgroup label="FreeLLM API Modelleri">
+                  {freeLlmCodeModels.map((fm) => (
+                    <option key={fm.id} value={fm.id}>
+                      {fm.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             <button
               type="button"

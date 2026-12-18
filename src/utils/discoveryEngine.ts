@@ -3,8 +3,8 @@ import type {
   DiscoveredModelCandidate,
   DiscoveryRunLog,
   ModelPricingTierStatus,
-} from '../types/luxo';
-import { resolveLogoForEntity } from './logoRegistry';
+} from '../types/luxo.ts';
+import { resolveLogoForEntity } from './logoRegistry.ts';
 
 export interface DiscoveryDiffResult {
   newCandidates: DiscoveredModelCandidate[];
@@ -87,6 +87,193 @@ export function normalizeGoogleGeminiModelsPayload(
       logoKey: 'gemini',
       discoveredAt: nowMs,
       status: 'pending',
+    });
+  }
+
+  return results;
+}
+
+export function resolveUnoRouterBrandFamily(modelId: string, ownedBy?: string): {
+  category: string;
+  logoKey: string;
+} {
+  const lower = String(modelId || '').toLowerCase();
+  const owner = String(ownedBy || '').toLowerCase();
+
+  if (lower.includes('claude') || lower.startsWith('anthropic') || owner.includes('anthropic')) {
+    return { category: 'Anthropic Claude', logoKey: 'claude' };
+  }
+  if (
+    lower.includes('gpt') ||
+    lower.includes('chatgpt') ||
+    lower.startsWith('openai') ||
+    /\b(o1|o3|o4)(-|$)/.test(lower) ||
+    owner.includes('openai')
+  ) {
+    return { category: 'OpenAI', logoKey: 'openai' };
+  }
+  if (lower.includes('gemini') || lower.includes('gemma') || lower.includes('imagen') || owner.includes('google')) {
+    return { category: 'Google Gemini', logoKey: 'gemini' };
+  }
+  if (lower.includes('deepseek') || owner.includes('deepseek')) {
+    return { category: 'DeepSeek', logoKey: 'deepseek' };
+  }
+  if (lower.includes('grok') || lower.startsWith('x-ai') || owner.includes('xai')) {
+    return { category: 'xAI Grok', logoKey: 'grok' };
+  }
+  if (lower.includes('qwen') || lower.includes('qwq') || owner.includes('alibaba') || owner.includes('qwen')) {
+    return { category: 'Qwen', logoKey: 'qwen' };
+  }
+  if (
+    lower.includes('mistral') ||
+    lower.includes('codestral') ||
+    lower.includes('pixtral') ||
+    lower.includes('magistral') ||
+    lower.includes('devstral') ||
+    owner.includes('mistral')
+  ) {
+    return { category: 'Mistral AI', logoKey: 'mistral' };
+  }
+  if (lower.includes('llama') || lower.startsWith('meta') || owner.includes('meta')) {
+    return { category: 'Meta Llama', logoKey: 'meta' };
+  }
+  if (lower.includes('sonar') || lower.includes('perplexity') || owner.includes('perplexity')) {
+    return { category: 'Perplexity', logoKey: 'perplexity' };
+  }
+  if (lower.includes('command') || lower.includes('cohere') || owner.includes('cohere')) {
+    return { category: 'Cohere', logoKey: 'cohere' };
+  }
+  if (lower.includes('nemotron') || lower.includes('nvidia') || owner.includes('nvidia')) {
+    return { category: 'NVIDIA', logoKey: 'nvidia' };
+  }
+  if (lower.includes('flux') || lower.includes('dall-e') || lower.includes('midjourney') || lower.includes('sdxl') || lower.includes('stable-diffusion')) {
+    return { category: 'Görsel & Medya', logoKey: 'media' };
+  }
+  return { category: 'UnoRouter', logoKey: 'unorouter' };
+}
+
+export function normalizeUnoRouterModelsPayload(
+  payload:
+    | { data?: FreeLlmRawModelItem[]; models?: FreeLlmRawModelItem[] }
+    | FreeLlmRawModelItem[],
+  nowMs: number = Date.now()
+): Array<DiscoveredModelCandidate & { brandCategory: string }> {
+  const rawList: FreeLlmRawModelItem[] = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.models)
+        ? payload.models
+        : [];
+
+  const seenIds = new Set<string>();
+  const results: Array<DiscoveredModelCandidate & { brandCategory: string }> = [];
+
+  for (const m of rawList) {
+    const rawId = String(m?.id || m?.name || '').trim();
+    if (!rawId || seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const lower = rawId.toLowerCase();
+    const modality = String(m.architecture?.modality || '').toLowerCase();
+    const declaredType = String(m.type || '').toLowerCase();
+    const capFlags =
+      m.capabilities && !Array.isArray(m.capabilities)
+        ? m.capabilities
+        : undefined;
+    const capArray = Array.isArray(m.capabilities)
+      ? m.capabilities.map((c) => String(c).toLowerCase())
+      : [];
+
+    const isPureEmbedding =
+      declaredType === 'embedding' || /embedding|embed-|bge-/i.test(lower);
+    const isPureAudio =
+      declaredType === 'audio' || /whisper|tts-|speech|transcribe/i.test(lower);
+    const isImageGen =
+      declaredType === 'image' ||
+      modality.endsWith('->image') ||
+      capFlags?.image === true ||
+      capArray.some((c) => c.includes('image')) ||
+      /(flux|dall-e|imagen|sdxl|stable-diffusion|midjourney|recraft|ideogram|seedream|hidream|image-gen|gpt-image|nano-banana)/i.test(
+        lower
+      );
+
+    const caps = new Set<string>();
+    if (isImageGen) {
+      caps.add('Image');
+    } else if (isPureEmbedding) {
+      caps.add('Embedding');
+    } else if (isPureAudio) {
+      caps.add('Audio');
+    } else {
+      caps.add('Text');
+      caps.add('Streaming');
+    }
+
+    if (
+      !isPureEmbedding &&
+      !isPureAudio &&
+      (capFlags?.code === true ||
+        capArray.some((c) => c.includes('code')) ||
+        /(code|coder|codestral|starcoder|devstral|qwen|deepseek|claude|gpt|gemini|llama|mistral|grok)/i.test(
+          lower
+        ))
+    ) {
+      caps.add('Code');
+    }
+
+    if (
+      capFlags?.reasoning === true ||
+      capArray.some((c) => c.includes('reason') || c.includes('think')) ||
+      /(r1|r2|qwq|reason|thinking|\bo1\b|\bo3\b|\bo4\b|opus|sonnet|pro)/i.test(lower)
+    ) {
+      caps.add('Reasoning');
+    }
+
+    if (
+      capFlags?.vision === true ||
+      capArray.some((c) => c.includes('vision')) ||
+      modality.includes('image->') ||
+      /(vision|\bvl\b|4o|gpt-5|gpt-4\.1|gemini|claude-3|claude-4|claude-5|pixtral|llava|multimodal|grok-2-vision|grok-3|grok-4)/i.test(
+        lower
+      )
+    ) {
+      caps.add('Vision');
+    }
+
+    if (isImageGen && /(gpt-image|gemini|grok)/i.test(lower)) {
+      caps.add('Text');
+    }
+
+    const brand = resolveUnoRouterBrandFamily(rawId, m.owned_by);
+    const logo = resolveLogoForEntity({
+      provider: 'unorouter',
+      modelId: rawId,
+      logoKey: brand.logoKey,
+    });
+
+    const cleanSafeSuffix = rawId
+      .replace(/[^a-zA-Z0-9._:/-]+/g, '_')
+      .slice(0, 110);
+    const displayBase = String(m.name || rawId).trim();
+
+    results.push({
+      id: `unorouter:${cleanSafeSuffix}`,
+      upstreamModelId: rawId,
+      providerId: 'unorouter',
+      providerLabel: brand.category === 'UnoRouter' ? 'UnoRouter' : brand.category,
+      displayName: displayBase,
+      contextLength:
+        Number(m.context_length || m.context_window) || 128000,
+      maxOutputTokens:
+        Number(m.max_output_tokens || m.max_tokens) || 8192,
+      capabilities: Array.from(caps),
+      pricingStatus: 'FREE',
+      pricingDetail: 'UnoRouter · Canlı Doğrulanmış Model',
+      logoKey: logo.key,
+      discoveredAt: nowMs,
+      status: 'approved',
+      brandCategory: brand.category,
     });
   }
 
@@ -178,6 +365,148 @@ export function normalizeOpenAiCompatibleModelsPayload(
       logoKey: logo.key,
       discoveredAt: nowMs,
       status: 'pending',
+    });
+  }
+
+  return results;
+}
+
+export interface FreeLlmRawModelItem {
+  id?: string;
+  name?: string;
+  owned_by?: string;
+  type?: string;
+  description?: string;
+  context_length?: number;
+  context_window?: number;
+  max_tokens?: number;
+  max_output_tokens?: number;
+  capabilities?: string[] | Record<string, boolean>;
+  architecture?: { modality?: string };
+}
+
+export function normalizeFreeLlmModelsPayload(
+  payload:
+    | { data?: FreeLlmRawModelItem[]; models?: FreeLlmRawModelItem[] }
+    | FreeLlmRawModelItem[],
+  nowMs: number = Date.now()
+): DiscoveredModelCandidate[] {
+  const rawList: FreeLlmRawModelItem[] = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.models)
+        ? payload.models
+        : [];
+
+  const seenIds = new Set<string>();
+  const results: DiscoveredModelCandidate[] = [];
+
+  for (const m of rawList) {
+    const rawId = String(m?.id || m?.name || '').trim();
+    if (!rawId || seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const lower = rawId.toLowerCase();
+    const modality = String(m.architecture?.modality || '').toLowerCase();
+    const declaredType = String(m.type || '').toLowerCase();
+    const capFlags =
+      m.capabilities && !Array.isArray(m.capabilities)
+        ? m.capabilities
+        : undefined;
+    const capArray = Array.isArray(m.capabilities)
+      ? m.capabilities.map((c) => String(c).toLowerCase())
+      : [];
+
+    const isPureEmbedding =
+      declaredType === 'embedding' || /embedding|embed-|bge-/i.test(lower);
+    const isPureAudio =
+      declaredType === 'audio' || /whisper|tts|speech|transcribe/i.test(lower);
+    const isImageGen =
+      declaredType === 'image' ||
+      modality.endsWith('->image') ||
+      capFlags?.image === true ||
+      capArray.some((c) => c.includes('image')) ||
+      /(flux|dall-e|imagen|sdxl|stable-diffusion|midjourney|recraft|ideogram|seedream|hidream|image-gen|gpt-image)/i.test(
+        lower
+      );
+
+    const caps = new Set<string>();
+    if (isImageGen) {
+      caps.add('Image');
+    } else if (isPureEmbedding) {
+      caps.add('Embedding');
+    } else if (isPureAudio) {
+      caps.add('Audio');
+    } else {
+      caps.add('Text');
+      caps.add('Streaming');
+    }
+
+    if (
+      !isPureEmbedding &&
+      !isPureAudio &&
+      (capFlags?.code === true ||
+        capArray.some((c) => c.includes('code')) ||
+        /(code|coder|codestral|starcoder|devstral|qwen|deepseek|claude|gpt|gemini|llama-4|mistral)/i.test(
+          lower
+        ))
+    ) {
+      caps.add('Code');
+    }
+
+    if (
+      capFlags?.reasoning === true ||
+      capArray.some((c) => c.includes('reason') || c.includes('think')) ||
+      /(r1|r2|qwq|reason|thinking|\bo1\b|\bo3\b|\bo4\b|opus|pro)/i.test(lower)
+    ) {
+      caps.add('Reasoning');
+    }
+
+    if (
+      capFlags?.vision === true ||
+      capArray.some((c) => c.includes('vision')) ||
+      modality.includes('image->') ||
+      /(vision|\bvl\b|4o|gpt-5|gemini|claude-3|claude-4|claude-5|pixtral|llava|multimodal)/i.test(
+        lower
+      )
+    ) {
+      caps.add('Vision');
+    }
+
+    if (isImageGen && /(gpt-image|gemini|grok|flux)/i.test(lower)) {
+      caps.add('Text');
+    }
+
+    const logo = resolveLogoForEntity({
+      provider: 'freellm',
+      modelId: rawId,
+      logoKey: undefined,
+    });
+    const resolvedLogoKey =
+      logo.key === 'luxo' ? 'freellm' : logo.key;
+
+    const cleanSafeSuffix = rawId
+      .replace(/[^a-zA-Z0-9._:/-]+/g, '_')
+      .slice(0, 110);
+    const displayBase = String(m.name || rawId).trim();
+
+    results.push({
+      id: `freellm:${cleanSafeSuffix}`,
+      upstreamModelId: rawId,
+      providerId: 'freellm',
+      providerLabel: 'FreeLLM API',
+      displayName: displayBase,
+      contextLength:
+        Number(m.context_length || m.context_window) || 128000,
+      maxOutputTokens:
+        Number(m.max_output_tokens || m.max_tokens) || 8192,
+      capabilities: Array.from(caps),
+      pricingStatus: 'FREE',
+      pricingDetail: 'FreeLLM API · Ücretsiz Açık Erişim',
+      logoKey: resolvedLogoKey,
+      discoveredAt: nowMs,
+      status: 'approved',
     });
   }
 

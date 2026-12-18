@@ -270,10 +270,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                 <LuxoLogo className="w-6 h-6 text-violet-600 dark:text-violet-400" size={24} />
               </div>
               <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
-                Hello, welcome to Luxo AI
+                Theo AI&apos;ya Hoş Geldiniz
               </h1>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400">
-                Your intelligent workspace for every AI model.
+                Gemini 4, Claude ve ChatGPT dahil tüm modeller için akıllı çalışma alanınız.
               </p>
               <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums pt-1">
                 <span>
@@ -328,8 +328,8 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
                     handleSubmitComposer(e);
                   }
                 }}
-                placeholder="Ask anything, attach a file, or pick a model to begin..."
-                aria-label="Ask Luxo AI"
+                placeholder="Herhangi bir şey sorun, dosya ekleyin veya bir model seçin..."
+                aria-label="Theo AI'ya Sor"
                 className="w-full resize-none bg-transparent text-sm sm:text-[15px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-hidden leading-relaxed"
               />
 
