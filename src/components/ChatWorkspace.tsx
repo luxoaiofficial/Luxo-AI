@@ -66,6 +66,7 @@ import {
 } from '../utils/luxoLogic';
 import { LuxoLogo, MarkdownContent } from './LuxoLogo';
 import { SocialShareButton } from './SocialShareBar';
+import { PromptWorkbench } from './PromptWorkbench';
 
 interface ChatWorkspaceProps {
   currentChat: ChatThread | null;
@@ -239,6 +240,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   >({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const followOutputRef = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -263,8 +267,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     (synthesisMode !== 'standart' ? 1 : 0);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (followOutputRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'instant' });
+    }
   }, [messages, isStreaming]);
+
+  useEffect(() => {
+    followOutputRef.current = true;
+    setShowScrollToBottom(false);
+    bottomRef.current?.scrollIntoView({ behavior: 'instant' });
+  }, [currentChat?.id]);
+
+  useEffect(() => {
+    const field = composerRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight, 180)}px`;
+  }, [inputText]);
 
   useEffect(() => {
     if (externalCompareRequest > 0) {
@@ -388,6 +407,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           : {}),
       });
     }
+    followOutputRef.current = true;
+    setShowScrollToBottom(false);
     setInputText('');
     setAttachedFile(null);
     if (creationMode !== 'auto') {
@@ -524,7 +545,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   return (
     <div className="flex flex-col h-full bg-white dark:bg-[#18181b] text-neutral-900 dark:text-neutral-100 select-none relative overflow-hidden">
       {toastMessage && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-semibold rounded-full shadow-lg">
+        <div role="status" aria-live="polite" className="absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-semibold rounded-full shadow-lg">
           {toastMessage}
         </div>
       )}
@@ -785,7 +806,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
-      <main className="flex-1 overflow-y-auto px-4 py-4 flex flex-col justify-between">
+      <main aria-label="Sohbet mesajları" onScroll={(event) => {
+        const el = event.currentTarget;
+        const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+        followOutputRef.current = nearBottom;
+        setShowScrollToBottom(!nearBottom);
+      }} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 flex flex-col justify-between">
         {messages.length === 0 ? (
           <div className="flex-1 flex flex-col justify-center max-w-2xl mx-auto w-full py-6">
             <div className="text-center mb-8">
@@ -811,6 +837,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </p>
             </div>
 
+            <PromptWorkbench onChoose={(prompt, mode) => {
+              setInputText(prompt);
+              setSynthesisMode(mode);
+              setCreationMode('auto');
+              setCompareMode(false);
+              requestAnimationFrame(() => composerRef.current?.focus());
+            }} />
+
+            <details className="mb-5 group/workspaces">
+              <summary className="mb-3 cursor-pointer rounded-xl px-1 py-2 text-sm font-semibold text-neutral-700 dark:text-neutral-300 focus-visible:outline-2 focus-visible:outline-emerald-600">Tüm çalışma alanlarını keşfet</summary>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
               <button
                 type="button"
@@ -982,6 +1018,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 </button>
               )}
             </div>
+
+            </details>
 
             {(onOpenEvolutionView || adaptiveSuggestions.length > 0) && (
               <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-[#202123] border border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
@@ -1722,6 +1760,15 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
       </main>
 
+      {showScrollToBottom && messages.length > 0 && (
+        <div className="flex justify-center py-2 bg-white dark:bg-[#18181b]">
+          <button type="button" onClick={() => {
+            followOutputRef.current = true;
+            setShowScrollToBottom(false);
+            bottomRef.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+          }} className="rounded-full border border-neutral-200 dark:border-neutral-700 px-4 py-2 text-xs font-semibold hover:bg-neutral-100 dark:hover:bg-neutral-800">Son mesaja git ↓</button>
+        </div>
+      )}
       <div className="p-3 sm:p-4 bg-white dark:bg-[#18181b] shrink-0 border-t border-neutral-100 dark:border-neutral-800/60">
         <div className="max-w-3xl mx-auto w-full">
           {attachedFile && (
@@ -2258,8 +2305,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     )}
                   </button>
 
-                  <input
-                    type="text"
+                  <textarea
+                    ref={composerRef}
+                    rows={1}
+                    aria-label="Mesajınız"
+                    aria-describedby="composer-keyboard-hint"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }}
                     value={inputText}
                     onChange={(e) => {
                       setInputText(e.target.value);
@@ -2281,7 +2337,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         : "Luxo AI'ya sor..."
                     }
                     disabled={isStreaming}
-                    className="flex-1 min-w-0 bg-transparent text-sm text-neutral-900 dark:text-white placeholder:text-neutral-500 dark:placeholder:text-neutral-400 focus:outline-hidden py-2 px-1"
+                    className="flex-1 min-w-0 max-h-[180px] resize-none overflow-y-auto bg-transparent text-sm text-neutral-900 dark:text-white placeholder:text-neutral-500 dark:placeholder:text-neutral-400 focus:outline-hidden py-2 px-1"
                   />
 
                   <button
@@ -2340,7 +2396,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <Mic className="w-4.5 h-4.5 stroke-[1.9]" />
                   </button>
 
-                  {inputText.trim() && (
+                  {(inputText.trim() || attachedFile) && (
                     <button
                       type="submit"
                       disabled={isStreaming}
@@ -2380,6 +2436,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     </div>
                   </button>
                 </form>
+                <p id="composer-keyboard-hint" className="mt-2 px-2 text-[10px] text-neutral-500 dark:text-neutral-400">Enter ile gönder · Shift + Enter ile yeni satır. Yapay zekâ yanıtlarındaki önemli bilgileri doğrulayın.</p>
               </div>
             </div>
           )}

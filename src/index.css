@@ -82,3 +82,20 @@
 .animate-wave-4 {
   animation: wavePulse 0.85s ease-in-out 0.2s infinite;
 }
+
+/* Keep keyboard navigation visible on compact controls and prompt cards. */
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #059669;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

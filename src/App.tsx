@@ -19,7 +19,6 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import {
   AppNotification,
   AppView,
@@ -674,20 +673,20 @@ export default function App() {
   }, [sharedIncoming]);
 
   useEffect(() => {
+    let cancelled = false;
+    setShareBarQrDataUrl('');
     if (shareBarQrModal && sharedIncoming) {
-      const targetUrl =
-        sharedIncoming.shareUrl ||
-        (typeof window !== 'undefined' ? window.location.href : '');
-      if (targetUrl) {
-        QRCode.toDataURL(targetUrl, {
+      const targetUrl = sharedIncoming.shareUrl || window.location.href;
+      retryDynamicImport(() => import('qrcode'))
+        .then(({ default: qrCode }) => qrCode.toDataURL(targetUrl, {
           width: 300,
           margin: 2,
           color: { dark: '#0f172a', light: '#ffffff' },
-        })
-          .then((url) => setShareBarQrDataUrl(url))
-          .catch(() => setShareBarQrDataUrl(''));
-      }
+        }))
+        .then((url) => { if (!cancelled) setShareBarQrDataUrl(url); })
+        .catch(() => { if (!cancelled) setShareBarQrDataUrl(''); });
     }
+    return () => { cancelled = true; };
   }, [shareBarQrModal, sharedIncoming]);
 
   useEffect(() => {
