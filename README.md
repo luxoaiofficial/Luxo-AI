@@ -4,7 +4,7 @@
 
 **Tek arayüzde birden fazla yapay zekâ modeli:** sohbet, araştırma, görsel ve daha fazlası.
 
-[🌐 Canlı site](https://theoai.freecode.page/) · [💻 Kaynak kod](https://github.com/luxoaiofficial/Luxo-AI)
+[🌐 Canlı site](https://theoai.freecode.page/) · [💻 Kaynak kod](https://github.com/luxoaiofficial/Luxo-AI) · [📦 ZIP indir](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)
 
 </div>
 
@@ -51,6 +51,13 @@
 | Arka uç | Cloudflare Workers (`worker/index.ts`) |
 | E-posta | Resend (isteğe bağlı Gmail) |
 | İkonlar & görseller | lucide-react, sağlayıcı logoları |
+
+## 📦 Kaynak kodu indir
+
+Projenin tamamını tek dosya olarak indirmek için:
+
+- **[⬇️ Theo AI — kaynak kodu (ZIP)](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)** — her zaman güncel `main` dalını içerir.
+- Ya da depo sayfasında yeşil **Code → Download ZIP** düğmesini kullan.
 
 ## ⚡ Yerelde çalıştırma
 
