@@ -1,0 +1,23 @@
+{
+  // Freecode Publish (Cloudflare Workers) yapılandırması.
+  // Ön yüz: Vite build çıktısı `dist/` (önce `npm run build` çalıştırılmalı).
+  // Arka uç: `worker/index.ts` → /api/chat, /api/catalog, /api/providers/status, /api/models
+  "name": "theo-ai",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // E-posta doğrulama kodları için kalıcı anahtar-değer deposu
+  "kv_namespaces": [{ "binding": "KV" }],
+  "secrets": {
+    // Sohbet ve model listesi için gerekli sağlayıcı anahtarları.
+    // E-posta doğrulama kodu için isteğe bağlı (biri yeterli):
+    //   RESEND_API_KEY (+ EMAIL_FROM)  ya da  GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN
+    "required": ["KILO_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "TOKENROUTER_API_KEY", "OPENLLM_API_KEY"]
+  }
+}
