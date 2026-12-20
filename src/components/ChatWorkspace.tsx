@@ -92,7 +92,6 @@ import {
   PROVIDER_META,
 } from '../utils/tokenLimitsEngine';
 import {
-  DEFAULT_SYSTEM_INSTRUCTION,
   getModelById,
 } from '../config/models';
 import { MarkdownContent, ModelBrandAvatar, TheoLogo } from './LuxoLogo';
@@ -315,8 +314,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [isSettingsPopoverOpen, setIsSettingsPopoverOpen] = useState(false);
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
+  // Varsayılan metin boş bırakılır; kullanıcı kendi sistem talimatını yazar.
   const [systemDraft, setSystemDraft] = useState<string>(
-    user.customInstructions || DEFAULT_SYSTEM_INSTRUCTION
+    user.customInstructions || ''
   );
   const [tempDraft, setTempDraft] = useState<number>(
     typeof user.temperature === 'number' ? user.temperature : 0.7
@@ -413,10 +413,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return {
         id: cat.id as LuxoModelId,
         name: cat.name || cat.id,
-        badge:
-          cat.pricingStatus === 'FREE' || cat.pricingStatus === 'FREE_TIER'
-            ? 'Free'
-            : 'Catalog',
+        badge: cat.executable !== false ? 'Ücretsiz' : 'Catalog',
         category: 'Perplexity & Küresel AI',
         provider: cat.providerId as LuxoModelConfig['provider'],
         sdkBackend: cat.adapter || 'openai-compatible',
@@ -428,7 +425,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         thinkingLevel: 'MEDIUM',
         tier: cat.tier || 'free',
         contextWindow: `${Math.round((cat.contextLength || 128000) / 1000)}K`,
-        logoUrl: cat.logoPath,
+        logoUrl: cat.sellerLogoPath || cat.logoPath,
+        sellerName: cat.sellerName,
         allowGuest: true,
         capabilities: cat.capabilities || ['chat'],
         maxInputTokens: cat.contextLength || 128000,
@@ -574,9 +572,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   useEffect(() => {
     if (isSettingsPopoverOpen) {
-      setSystemDraft(
-        user.customInstructions || DEFAULT_SYSTEM_INSTRUCTION
-      );
+      setSystemDraft(user.customInstructions || '');
       setTempDraft(
         typeof user.temperature === 'number' ? user.temperature : 0.7
       );
@@ -1019,7 +1015,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onClick={() => setIsSettingsPopoverOpen((prev) => !prev)}
               aria-expanded={isSettingsPopoverOpen}
               aria-haspopup="dialog"
-              title="Sistem Talimatı, Sıcaklık ve Maks. Token"
+              title="Model ayarları"
               className={`h-8 flex items-center gap-1 px-2 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
                 isSettingsPopoverOpen
                   ? 'bg-[#2e2d29] text-white border-[#44423d]'
@@ -1044,7 +1040,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-bold text-[#1b1a18] dark:text-[#f3f2ee]">
-                      Sistem Talimatı &amp; Parametreler
+                      Model Ayarları
                     </div>
                     <button
                       type="button"
@@ -1062,14 +1058,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         htmlFor="ai-system-instruction-input"
                         className="font-medium text-stone-700 dark:text-[#d8d5cd]"
                       >
-                        Sistem Talimatı (System Prompt)
+                        Sistem Talimatı
                       </label>
                       <button
                         type="button"
-                        onClick={() => setSystemDraft(DEFAULT_SYSTEM_INSTRUCTION)}
+                        onClick={() => setSystemDraft('')}
                         className="text-[10px] text-stone-500 hover:text-stone-900 dark:hover:text-white cursor-pointer"
                       >
-                        Varsayılana Dön
+                        Temizle
                       </button>
                     </div>
                     <textarea
@@ -1078,7 +1074,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       rows={4}
                       value={systemDraft}
                       onChange={(e) => setSystemDraft(e.target.value)}
-                      placeholder="Modelin rolü ve yanıt kuralları..."
+                      placeholder="İsteğe bağlı: model nasıl yanıt versin?"
                       className="w-full p-2.5 rounded-xl bg-stone-50 dark:bg-[#1b1a18] border border-stone-200 dark:border-[#34322e] text-xs text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden resize-y select-text"
                     />
                   </div>
@@ -1089,7 +1085,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         htmlFor="ai-temperature-range"
                         className="font-medium text-stone-700 dark:text-[#d8d5cd]"
                       >
-                        Sıcaklık (Temperature)
+                        Sıcaklık
                       </label>
                       <span className="font-mono font-semibold tabular-nums text-[#1b1a18] dark:text-[#f3f2ee]">
                         {tempDraft.toFixed(1)}
@@ -1119,7 +1115,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         htmlFor="ai-max-tokens-range"
                         className="font-medium text-stone-700 dark:text-[#d8d5cd]"
                       >
-                        Maksimum Çıktı (maxTokens)
+                        Maksimum Çıktı
                       </label>
                       <span className="font-mono font-semibold tabular-nums text-[#1b1a18] dark:text-[#f3f2ee]">
                         {maxTokensDraft.toLocaleString('tr-TR')} tok
@@ -1184,23 +1180,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
             </AnimatePresence>
           </div>
-
-          {/* Key-free Debug Toggle */}
-          <button
-            type="button"
-            data-testid="chat-debug-toggle-btn"
-            onClick={() => setIsDebugOpen((prev) => !prev)}
-            aria-expanded={isDebugOpen}
-            title="Son İstek Tanılama ve Debug Bilgileri"
-            className={`h-8 flex items-center gap-1 px-2 rounded-lg border text-[11px] font-medium transition cursor-pointer shrink-0 ${
-              isDebugOpen
-                ? 'bg-[#2e2d29] text-white border-[#44423d]'
-                : 'border-stone-200 dark:border-[#34322e] hover:bg-stone-100 dark:hover:bg-[#262522] text-stone-700 dark:text-[#d8d5cd]'
-            }`}
-          >
-            <Bug className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">Debug</span>
-          </button>
 
           {isEmptyState ? (
             workspaceMode === 'ajan' ? (
@@ -1436,7 +1415,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   data-testid="export-chat-btn"
                   onClick={() => handleExportChat('txt')}
                   className="hidden xl:flex h-8 items-center gap-1 px-2.5 rounded-lg border border-stone-200 dark:border-[#34322e] text-stone-700 dark:text-[#d8d5cd] hover:bg-stone-100 dark:hover:bg-[#262522] transition cursor-pointer shrink-0 text-[11px] font-medium"
-                  aria-label="Export Chat"
+                  aria-label="Sohbeti dışa aktar"
                   title="Metin dosyası olarak indir (.txt)"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1493,94 +1472,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       </header>
 
-      <AnimatePresence>
-        {isDebugOpen && (
-          <motion.section
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            data-testid="chat-debug-panel"
-            aria-label="Sunucu İstek ve API Durumu Debug Paneli"
-            className="border-b border-stone-200 dark:border-[#2e2d29] bg-stone-100/90 dark:bg-[#161513] px-3 sm:px-5 py-2.5 text-xs overflow-hidden shrink-0 select-text"
-          >
-            <div className="max-w-[920px] mx-auto space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-[#1b1a18] dark:text-[#f3f2ee] flex items-center gap-1.5">
-                  <Bug className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Tanılama &amp; Debug (Anahtarsız Görünüm)</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                  <span className={providerEnvMap?.GEMINI_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                    GEMINI_API_KEY={String(Boolean(providerEnvMap?.GEMINI_API_KEY))}
-                  </span>
-                  <span className={providerEnvMap?.OPENROUTER_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                    OPENROUTER_API_KEY={String(Boolean(providerEnvMap?.OPENROUTER_API_KEY))}
-                  </span>
-                  <span className={providerEnvMap?.UNOROUTER_API_KEY ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
-                    UNOROUTER_API_KEY={String(Boolean(providerEnvMap?.UNOROUTER_API_KEY))}
-                  </span>
-                </div>
-              </div>
-
-              {lastDebugInfo ? (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white dark:bg-[#21201d] border border-stone-200 dark:border-[#34322e] font-mono text-[11px]">
-                  <div className="truncate" title={lastDebugInfo.requestId}>
-                    <span className="text-stone-400">requestId: </span>
-                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.requestId}</span>
-                  </div>
-                  <div className="truncate">
-                    <span className="text-stone-400">sağlayıcı: </span>
-                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.provider}</span>
-                  </div>
-                  <div className="truncate" title={lastDebugInfo.resolvedModel || lastDebugInfo.model}>
-                    <span className="text-stone-400">model: </span>
-                    <span className="text-[#1b1a18] dark:text-[#f3f2ee]">{lastDebugInfo.resolvedModel || lastDebugInfo.model}</span>
-                  </div>
-                  <div>
-                    <span className="text-stone-400">HTTP: </span>
-                    <span className={lastDebugInfo.statusCode >= 400 ? 'text-rose-500 font-semibold' : 'text-emerald-600 dark:text-emerald-400 font-semibold'}>
-                      {lastDebugInfo.statusCode}
-                    </span>
-                    {typeof lastDebugInfo.latencyMs === 'number' && (
-                      <span className="text-stone-400"> · {lastDebugInfo.latencyMs}ms</span>
-                    )}
-                  </div>
-                  <div>
-                    <span className="text-stone-400">temp: </span>
-                    <span>{lastDebugInfo.temperature ?? 0.7}</span>
-                    <span className="text-stone-400"> · maxTok: </span>
-                    <span>{lastDebugInfo.maxTokens ?? 4096}</span>
-                  </div>
-                  <div>
-                    <span className="text-stone-400">girdi/çıktı: </span>
-                    <span>
-                      {lastDebugInfo.inputTokens ?? 0} / {lastDebugInfo.outputTokens ?? 0}
-                    </span>
-                  </div>
-                  <div className="truncate">
-                    <span className="text-stone-400">finish: </span>
-                    <span>{lastDebugInfo.finishReason || '-'}</span>
-                  </div>
-                  <div className="truncate">
-                    <span className="text-stone-400">durum: </span>
-                    <span>{lastDebugInfo.error ? 'Hata' : 'Başarılı'}</span>
-                  </div>
-                  {lastDebugInfo.rawError && (
-                    <div className="col-span-2 sm:col-span-4 pt-1 border-t border-stone-100 dark:border-[#34322e] text-rose-600 dark:text-rose-400 break-all">
-                      {lastDebugInfo.rawError}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-[11px] text-stone-500 dark:text-[#9e9b94]">
-                  Henüz bu oturumda AI isteği gönderilmedi. Bir mesaj gönderdiğinizde son istek meta verileri burada görüntülenecektir.
-                </div>
-              )}
-            </div>
-          </motion.section>
-        )}
-      </AnimatePresence>
 
       <main className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 flex flex-col justify-between">
         {isEmptyState ? (
@@ -2563,7 +2454,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               : 'hover:text-neutral-700 dark:hover:text-neutral-200'
                           }`}
                           aria-label="Faydalı Değil (Başparmak Aşağı)"
-                          title="Faydalı Değil (Otonom Onarımı Başlat)"
+                          title="Faydalı değil"
                         >
                           <ThumbsDown
                             className={`w-3.5 h-3.5 ${
@@ -3164,7 +3055,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         ? 'Üretilecek video sahnesini tarif edin...'
                         : compareMode
                         ? `${LUXO_MODELS[compareModelA]?.name || compareModelA} vs ${LUXO_MODELS[compareModelB]?.name || compareModelB}...`
-                        : 'Ask anything...'
+                        : 'Bir şey yazın...'
                     }
                     disabled={isStreaming}
                     className="w-full min-h-[48px] max-h-40 resize-none bg-transparent text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#7a766e] focus:outline-hidden px-4 pt-3.5 pb-2.5"
@@ -3361,7 +3252,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 }`}
               >
                 <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>Saved to Cloud</span>
+                <span>Buluta kaydedildi</span>
               </div>
             </div>
           )}

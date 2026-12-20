@@ -86,6 +86,7 @@ interface SidebarDrawerProps {
   onOpenContentStudio?: () => void;
   onOpenSocial?: () => void;
   onOpenGmail?: () => void;
+  onOpenEmailDraft?: () => void;
   onOpenLibrary: () => void;
   onOpenProjects: () => void;
   onOpenStudio: () => void;
@@ -177,6 +178,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onOpenContentStudio,
   onOpenSocial,
   onOpenGmail,
+  onOpenEmailDraft,
   onOpenLibrary,
   onOpenProjects,
   onOpenStudio,
@@ -340,7 +342,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer text-left"
             >
               <MessageSquarePlus className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>New Chat</span>
+              <span>Yeni Sohbet</span>
             </button>
 
             <button
@@ -361,7 +363,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }`}
             >
               <BarChart2 className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>Leaderboard</span>
+              <span>Model Sıralaması</span>
             </button>
 
             <button
@@ -375,7 +377,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             >
               <span className="flex items-center gap-3">
                 <Bell className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-                <span>Inbox</span>
+                <span>Bildirimler</span>
               </span>
               {unreadNotificationCount > 0 && (
                 <span className="w-2 h-2 rounded-full bg-[#3cc746] shrink-0" />
@@ -403,7 +405,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               } text-[#1b1a18] dark:text-[#e6e4dc]`}
             >
               <Search className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>Search</span>
+              <span>Ara</span>
             </button>
 
             {searchOpen && (
@@ -450,7 +452,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               ) : (
                 <ChevronDown className="w-4.5 h-4.5 shrink-0" />
               )}
-              <span>See more</span>
+              <span>Daha fazla</span>
             </button>
           </nav>
         </div>
@@ -616,7 +618,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                     >
                       <Bot className="w-3.5 h-3.5 shrink-0" />
-                      <span>AI Asistanlar</span>
+                      <span>Asistanlar</span>
                     </button>
                   )}
 
@@ -631,7 +633,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                     >
                       <Database className="w-3.5 h-3.5 shrink-0" />
-                      <span>Bilgi Tabanı &amp; RAG</span>
+                      <span>Bilgi Tabanı</span>
                     </button>
                   )}
 
@@ -674,7 +676,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                   >
                     <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span>Görsel &amp; Video Stüdyosu</span>
+                    <span>Görsel Stüdyo</span>
                   </button>
 
                   <button
@@ -753,6 +755,21 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     </button>
                   )}
 
+                  {onOpenEmailDraft && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-nav-email-draft-btn"
+                      onClick={() => {
+                        onOpenEmailDraft();
+                        onClose();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
+                    >
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>E-posta Taslağı</span>
+                    </button>
+                  )}
+
                   {onOpenSocial && (
                     <button
                       type="button"
@@ -763,7 +780,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                     >
                       <Calendar className="w-3.5 h-3.5 shrink-0" />
-                      <span>Etkinlik &amp; Sosyal Ağ</span>
+                      <span>Etkinlikler</span>
                     </button>
                   )}
 
@@ -791,7 +808,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                     >
                       <Globe className="w-3.5 h-3.5 shrink-0" />
-                      <span>Topluluk &amp; Performans</span>
+                      <span>Performans</span>
                     </button>
                   )}
 
@@ -805,7 +822,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 dark:text-[#d6d3cb] hover:bg-stone-200/60 dark:hover:bg-[#2c2b28] transition cursor-pointer text-left"
                     >
                       <Mic className="w-3.5 h-3.5 shrink-0" />
-                      <span>Sesli Komut Modu</span>
+                      <span>Sesli Komut</span>
                     </button>
                   )}
 
@@ -863,7 +880,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     }`}
                   >
                     <Settings className="w-3.5 h-3.5 shrink-0" />
-                    <span>Ayarlar (Luxo AI)</span>
+                    <span>Ayarlar</span>
                   </button>
                 </div>
               )}
@@ -912,7 +929,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 className="w-full px-4 py-3 flex items-center gap-3 text-[15px] text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-100 dark:hover:bg-[#2f2e2a] transition cursor-pointer text-left"
               >
                 <Settings className="w-4.5 h-4.5 text-stone-500 dark:text-[#a3a098] shrink-0" />
-                <span>Ayarlar (Luxo AI)</span>
+                <span>Ayarlar</span>
               </button>
             </div>
           )}
@@ -954,7 +971,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Terms of Use
+              Kullanım Koşulları
             </button>
             <button
               type="button"
@@ -965,7 +982,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Privacy Policy
+              Gizlilik
             </button>
             <button
               type="button"
@@ -976,7 +993,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Cookies
+              Çerezler
             </button>
           </div>
         </div>

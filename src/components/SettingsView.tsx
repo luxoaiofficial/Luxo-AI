@@ -92,7 +92,7 @@ interface SettingsViewProps {
   onOpenUpgradeModal: () => void;
   onOpenFeedbackModal: () => void;
   onOpenAuthModal: () => void;
-  onSignOut: () => void;
+  onSignOut: () => void | Promise<void>;
   onClearAllChats: () => void;
   unreadNotificationCount?: number;
   onOpenNotifications?: () => void;
@@ -169,10 +169,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pickerSheet, setPickerSheet] = useState<string | null>(null);
   const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [newMemoryInput, setNewMemoryInput] = useState('');
-  const [reduceSensitive, setReduceSensitive] = useState(true);
-  const [parentalSafeSearch, setParentalSafeSearch] = useState(true);
-  const [breakReminder, setBreakReminder] = useState(false);
-  const [personalizedAds, setPersonalizedAds] = useState(false);
+  const SAFETY_PREFS_KEY = 'theo_safety_prefs_v1';
+  const [safetyPrefs] = useState<{
+    reduceSensitive: boolean;
+    parentalSafeSearch: boolean;
+    breakReminder: boolean;
+    personalizedAds: boolean;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem(SAFETY_PREFS_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Partial<Record<string, boolean>>) : {};
+      return {
+        reduceSensitive: parsed.reduceSensitive !== false,
+        parentalSafeSearch: parsed.parentalSafeSearch !== false,
+        breakReminder: parsed.breakReminder === true,
+        personalizedAds: parsed.personalizedAds === true,
+      };
+    } catch {
+      return {
+        reduceSensitive: true,
+        parentalSafeSearch: true,
+        breakReminder: false,
+        personalizedAds: false,
+      };
+    }
+  });
+  const [reduceSensitive, setReduceSensitive] = useState(safetyPrefs.reduceSensitive);
+  const [parentalSafeSearch, setParentalSafeSearch] = useState(
+    safetyPrefs.parentalSafeSearch
+  );
+  const [breakReminder, setBreakReminder] = useState(safetyPrefs.breakReminder);
+  const [personalizedAds, setPersonalizedAds] = useState(
+    safetyPrefs.personalizedAds
+  );
+  const [signingOut, setSigningOut] = useState(false);
+  const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState(
     user.voiceName || 'Breeze'
   );
@@ -365,6 +396,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTimeout(() => setToast(null), 2500);
   };
 
+  const persistSafetyPrefs = (partial: {
+    reduceSensitive?: boolean;
+    parentalSafeSearch?: boolean;
+    breakReminder?: boolean;
+    personalizedAds?: boolean;
+  }) => {
+    const next = {
+      reduceSensitive:
+        partial.reduceSensitive !== undefined ? partial.reduceSensitive : reduceSensitive,
+      parentalSafeSearch:
+        partial.parentalSafeSearch !== undefined
+          ? partial.parentalSafeSearch
+          : parentalSafeSearch,
+      breakReminder:
+        partial.breakReminder !== undefined ? partial.breakReminder : breakReminder,
+      personalizedAds:
+        partial.personalizedAds !== undefined ? partial.personalizedAds : personalizedAds,
+    };
+    try {
+      localStorage.setItem(SAFETY_PREFS_KEY, JSON.stringify(next));
+    } catch {
+      // depolama kapalıysa yoksay
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    if (signingOut) return;
+    if (user.isGuest) {
+      showToast('Giriş yapılmış bir hesap yok.');
+      onOpenAuthModal?.();
+      return;
+    }
+    setSigningOut(true);
+    try {
+      await onSignOut();
+      showToast('Oturum kapatıldı. Görüşmek üzere!');
+      setSubView(null);
+    } catch {
+      showToast('Oturum kapatılırken bir sorun oluştu. Lütfen tekrar deneyin.');
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   const handleSaveCustomization = () => {
     onUpdateUser({
       customTone: tone,
@@ -438,7 +513,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     )}`;
     const a = document.createElement('a');
     a.href = uri;
-    a.download = 'luxo_ai_ayarlar.json';
+    a.download = 'theo_ai_ayarlar.json';
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -465,6 +540,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSelectedVoice('Breeze');
     setSelectedRate(1.0);
     setWorkspaceName('Kişisel');
+    setReduceSensitive(true);
+    setParentalSafeSearch(true);
+    setBreakReminder(false);
+    setPersonalizedAds(false);
+    try {
+      localStorage.removeItem(SAFETY_PREFS_KEY);
+    } catch {
+      // yoksay
+    }
     onUpdateUser({
       theme: 'system',
       defaultModelId: DEFAULT_WORKING_MODEL_ID,
@@ -565,7 +649,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 maxLength={1500}
                 value={customInstructions}
                 onChange={(e) => setCustomInstructions(e.target.value)}
-                placeholder="Luxo AI'nın yanıt verirken dikkate almasını istediğin diğer her şeyi paylaş."
+                placeholder="Theo AI yanıt verirken nelere dikkat etsin? (isteğe bağlı)"
                 className="w-full bg-transparent text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 outline-none resize-none leading-relaxed"
               />
               <div className="flex justify-end text-[11px] text-neutral-400 pt-2 border-t border-neutral-100 dark:border-neutral-800 tabular-nums">
@@ -686,7 +770,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex-1 overflow-y-auto px-4 py-5 max-w-xl mx-auto w-full space-y-6">
           <div className="space-y-2">
             <h3 className="text-xs font-semibold text-neutral-500 px-2">
-              Aktif Luxo AI Yetenek Modülleri
+              Araçlar
             </h3>
             <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs overflow-hidden">
               {plugins.map((pl) => (
@@ -761,7 +845,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="flex-1 overflow-y-auto px-4 py-6 max-w-xl mx-auto w-full space-y-4">
           <p className="text-xs text-neutral-500 leading-relaxed px-1">
-            Siz sohbet ettikçe Luxo AI önemli tercihleri ve teknik detayları hatırlar; bu da yanıtları daha tutarlı ve kişiselleştirilmiş hale getirir.
+            Theo AI, sohbetlerinde hatırlamasını istediğin notları burada tutar.
           </p>
 
           <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs flex items-center justify-between">
@@ -1133,7 +1217,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-start gap-2.5 text-xs text-emerald-700 dark:text-emerald-300">
               <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Gizlilik Koruması Aktif: E-posta adresiniz Luxo AI üzerinde hiçbir ekranda gösterilmez ve paylaşılmaz.
+                E-posta adresin başkalarına gösterilmez.
               </span>
             </div>
           </div>
@@ -1169,9 +1253,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
             <div className="flex justify-between text-sm">
-              <span className="text-neutral-500">Veri Koruma Standardı</span>
+              <span className="text-neutral-500">Gizlilik</span>
               <span className="font-bold text-emerald-500">
-                Sıfır E-posta Teşhiri
+                E-posta adresi gizli
               </span>
             </div>
           </div>
@@ -1180,13 +1264,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                const raw = localStorage.getItem('luxo_chats') || '[]';
+                const data: Record<string, unknown> = {};
+                try {
+                  for (let i = 0; i < localStorage.length; i += 1) {
+                    const key = localStorage.key(i);
+                    if (!key) continue;
+                    if (key.startsWith('theo_') || key.startsWith('luxo_')) {
+                      const raw = localStorage.getItem(key);
+                      try {
+                        data[key] = raw ? JSON.parse(raw) : null;
+                      } catch {
+                        data[key] = raw;
+                      }
+                    }
+                  }
+                } catch {
+                  // depolama kapalıysa boş gider
+                }
+                if (Object.keys(data).length === 0) {
+                  showToast('Dışa aktarılacak kayıtlı veri bulunamadı.');
+                  return;
+                }
+                const payload = {
+                  exportedAt: new Date().toISOString(),
+                  app: 'Theo AI',
+                  data,
+                };
                 const uri = `data:text/json;charset=utf-8,${encodeURIComponent(
-                  raw
+                  JSON.stringify(payload, null, 2)
                 )}`;
                 const a = document.createElement('a');
                 a.href = uri;
-                a.download = 'luxo_ai_verileri.json';
+                a.download = 'theo_ai_verileri.json';
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
@@ -1199,15 +1308,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
             <button
               type="button"
+              data-testid="settings-clear-chats-btn"
               onClick={() => {
+                if (!confirmClearChats) {
+                  setConfirmClearChats(true);
+                  showToast('Silmeyi onaylamak için düğmeye tekrar basın.');
+                  setTimeout(() => setConfirmClearChats(false), 4000);
+                  return;
+                }
                 onClearAllChats();
-                localStorage.removeItem('luxo_chats');
+                try {
+                  localStorage.removeItem('luxo_chats');
+                  localStorage.removeItem('theo_chats_v1');
+                } catch {
+                  // yoksay
+                }
+                setConfirmClearChats(false);
                 showToast('Tüm sohbet geçmişi silindi.');
-                setSubView(null);
               }}
               className="w-full p-4 text-left text-sm font-medium text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 cursor-pointer transition flex items-center justify-between"
             >
-              <span>Tüm Sohbetleri Sil</span>
+              <span>
+                {confirmClearChats ? 'Emin misiniz? Silmek için tekrar basın' : 'Tüm Sohbetleri Sil'}
+              </span>
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
@@ -2055,7 +2178,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }}
                       data-testid="github-repo-input"
                       aria-label="GitHub Depo Bağlantısı"
-                      placeholder="https://github.com/kullanici-adi/luxo-ai"
+                      placeholder="https://github.com/kullanici-adi/proje"
                       className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-2xl bg-neutral-50 dark:bg-[#111216] border border-neutral-200 dark:border-neutral-700 text-xs font-mono text-neutral-900 dark:text-white focus:outline-hidden focus:border-blue-500"
                     />
                     <button
@@ -2189,7 +2312,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setReduceSensitive(!reduceSensitive)}
+                  onClick={() => {
+                    const next = !reduceSensitive;
+                    setReduceSensitive(next);
+                    persistSafetyPrefs({ reduceSensitive: next });
+                    showToast(next ? 'Hassas içerik azaltma açıldı.' : 'Hassas içerik azaltma kapatıldı.');
+                  }}
                   className="cursor-pointer"
                 >
                   {reduceSensitive ? (
@@ -2214,7 +2342,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setParentalSafeSearch(!parentalSafeSearch)}
+                    onClick={() => {
+                      const next = !parentalSafeSearch;
+                      setParentalSafeSearch(next);
+                      persistSafetyPrefs({ parentalSafeSearch: next });
+                      showToast(next ? 'Güvenli arama açıldı.' : 'Güvenli arama kapatıldı.');
+                    }}
                     className="cursor-pointer"
                   >
                     {parentalSafeSearch ? (
@@ -2235,7 +2368,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setBreakReminder(!breakReminder)}
+                    onClick={() => {
+                      const next = !breakReminder;
+                      setBreakReminder(next);
+                      persistSafetyPrefs({ breakReminder: next });
+                      showToast(next ? 'Mola hatırlatıcısı açıldı.' : 'Mola hatırlatıcısı kapatıldı.');
+                    }}
                     className="cursor-pointer"
                   >
                     {breakReminder ? (
@@ -2260,7 +2398,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPersonalizedAds(!personalizedAds)}
+                  onClick={() => {
+                    const next = !personalizedAds;
+                    setPersonalizedAds(next);
+                    persistSafetyPrefs({ personalizedAds: next });
+                    showToast(next ? 'Kişiselleştirilmiş reklamlar açıldı.' : 'Kişiselleştirilmiş reklamlar kapatıldı.');
+                  }}
                   className="cursor-pointer"
                 >
                   {personalizedAds ? (
@@ -2279,10 +2422,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="w-5 h-5 text-black dark:text-white"
                     size={20}
                   />
-                  <span>Luxo AI Platformu · Sürüm 3.0.0</span>
+                  <span>Theo AI · Sürüm 3.0.0</span>
                 </div>
                 <p>
-                  {LUXO_MODEL_IDS.length} yapay zeka modeli (Gemini 4 Hydrogen, Gemini 4 Argon, ChatGPT-5.2 Pro, Claude 4.6 Opus, DeepSeek R2, Grok 4, Nano Banana 4K ve Google Veo 3 dahil), MIT lisanslı Açık Kaynak Argon Kod Stüdyosu, 10 sesli Canlı Ses Stüdyosu ve Firebase bulut senkronizasyonu ile güçlendirilmiştir.
+                  Theo AI; birden fazla sağlayıcıdaki yapay zekâ modellerini tek yerde toplar. Sohbetlerin, giriş yaptığında Firebase ile buluta eşitlenir.
                 </p>
                 <button
                   type="button"
@@ -2477,7 +2620,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
               >
                 <KeyRound className="w-3.5 h-3.5" />
-                <span>E-posta ile Giriş / Kayıt Ol</span>
+                <span>Google ile Giriş Yap</span>
               </button>
             ) : (
               <>
@@ -2599,7 +2742,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div>
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
-            Luxo AI&apos;m
+            Theo AI
           </h3>
           <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {matchesSearch('Bildirimler') && onOpenNotifications && (
@@ -3184,11 +3327,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="pt-1 pb-6">
           <button
             type="button"
-            onClick={onSignOut}
-            className="w-full py-4 px-4 bg-white dark:bg-[#232220] rounded-full border border-neutral-200 dark:border-neutral-800 text-rose-600 dark:text-rose-400 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition cursor-pointer shadow-xs"
+            data-testid="settings-signout-btn"
+            disabled={signingOut}
+            onClick={() => void handleSignOutClick()}
+            className="w-full py-4 px-4 bg-white dark:bg-[#232220] rounded-full border border-neutral-200 dark:border-neutral-800 text-rose-600 dark:text-rose-400 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition cursor-pointer shadow-xs disabled:opacity-60"
           >
-            <LogOut className="w-4 h-4" />
-            <span>Oturumu kapat</span>
+            {signingOut ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <LogOut className="w-4 h-4" />
+            )}
+            <span>
+              {signingOut
+                ? 'Çıkış yapılıyor…'
+                : user.isGuest
+                ? 'Giriş yapılmadı · Giriş Yap'
+                : 'Oturumu kapat'}
+            </span>
           </button>
         </div>
       </div>

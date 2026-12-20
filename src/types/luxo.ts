@@ -234,6 +234,17 @@ export interface ProviderConnectionStatusMap {
   huggingface?: boolean;
   freellm?: boolean;
   unorouter?: boolean;
+  requesty?: boolean;
+  kilo?: boolean;
+  'vercel-gateway'?: boolean;
+  aimlapi?: boolean;
+  electronhub?: boolean;
+  routeway?: boolean;
+  bazaarlink?: boolean;
+  'opencode-zen'?: boolean;
+  chutes?: boolean;
+  tokenrouter?: boolean;
+  openllm?: boolean;
   [customProviderId: string]: boolean | undefined;
 }
 
@@ -293,6 +304,8 @@ export interface LuxoModelConfig {
   capabilities: string[];
   systemInstruction: string;
   logoUrl?: string;
+  /** Modeli geliştiren firmanın adı (ör. NVIDIA, DeepSeek) */
+  sellerName?: string;
 }
 
 export interface LuxoVoiceOption {
@@ -773,6 +786,9 @@ export interface CatalogModelEntry {
   executable: boolean;
   zeroCostAllowed: boolean;
   zeroCostReason?: string;
+  /** Modeli geliştiren firma (ör. NVIDIA, DeepSeek) ve logosu */
+  sellerName?: string;
+  sellerLogoPath?: string;
 }
 
 export interface DiscoveredModelCandidate {

@@ -134,6 +134,94 @@ export const LOGO_REGISTRY: Record<string, LogoRegistryEntry> = {
     lightSurfaceBg: 'bg-indigo-50',
     fallbackGlyph: 'OR',
   },
+  kilo: {
+    key: 'kilo',
+    label: 'Kilo',
+    logoPath: '/logos/providers/kilo.png',
+    alt: 'Kilo logo',
+    aspectRatio: '1:1',
+    accentColor: '#f59e0b',
+    darkSurfaceBg: 'bg-[#2a2113]',
+    lightSurfaceBg: 'bg-amber-50',
+    fallbackGlyph: 'K',
+  },
+  tokenrouter: {
+    key: 'tokenrouter',
+    label: 'TokenRouter',
+    logoPath: '/logos/providers/tokenrouter.png',
+    alt: 'TokenRouter logo',
+    aspectRatio: '1:1',
+    accentColor: '#06b6d4',
+    darkSurfaceBg: 'bg-[#10242a]',
+    lightSurfaceBg: 'bg-cyan-50',
+    fallbackGlyph: 'TR',
+  },
+  openllm: {
+    key: 'openllm',
+    label: 'OpenLLM',
+    logoPath: '/logos/providers/openllm.png',
+    alt: 'OpenLLM logo',
+    aspectRatio: '1:1',
+    accentColor: '#f97316',
+    darkSurfaceBg: 'bg-[#2a1b10]',
+    lightSurfaceBg: 'bg-orange-50',
+    fallbackGlyph: 'OL',
+  },
+  primeintellect: {
+    key: 'primeintellect',
+    label: 'Prime Intellect',
+    logoPath: '/logos/sellers/primeintellect.png',
+    alt: 'Prime Intellect logo',
+    aspectRatio: '1:1',
+    accentColor: '#0f172a',
+    darkSurfaceBg: 'bg-[#14161c]',
+    lightSurfaceBg: 'bg-slate-100',
+    fallbackGlyph: 'PI',
+  },
+  recursive: {
+    key: 'recursive',
+    label: 'Recursive',
+    logoPath: '/logos/sellers/recursive.png',
+    alt: 'Recursive logo',
+    aspectRatio: '1:1',
+    accentColor: '#0d9488',
+    darkSurfaceBg: 'bg-[#0f2422]',
+    lightSurfaceBg: 'bg-teal-50',
+    fallbackGlyph: 'RE',
+  },
+  upstage: {
+    key: 'upstage',
+    label: 'Upstage',
+    logoPath: '/logos/sellers/upstage.png',
+    alt: 'Upstage logo',
+    aspectRatio: '1:1',
+    accentColor: '#7c3aed',
+    darkSurfaceBg: 'bg-[#1e1630]',
+    lightSurfaceBg: 'bg-violet-50',
+    fallbackGlyph: 'UP',
+  },
+  subquadratic: {
+    key: 'subquadratic',
+    label: 'Subquadratic',
+    logoPath: '/logos/sellers/subquadratic.png',
+    alt: 'Subquadratic logo',
+    aspectRatio: '1:1',
+    accentColor: '#475569',
+    darkSurfaceBg: 'bg-[#1a1d24]',
+    lightSurfaceBg: 'bg-slate-100',
+    fallbackGlyph: 'SQ',
+  },
+  stealth: {
+    key: 'stealth',
+    label: 'Stealth',
+    logoPath: '',
+    alt: 'Stealth model',
+    aspectRatio: '1:1',
+    accentColor: '#525252',
+    darkSurfaceBg: 'bg-[#1f1f1f]',
+    lightSurfaceBg: 'bg-neutral-100',
+    fallbackGlyph: 'ST',
+  },
   freellm: {
     key: 'freellm',
     label: 'FreeLLM API',
@@ -362,6 +450,12 @@ export function resolveLogoForEntity(input: {
   ) {
     return LOGO_REGISTRY.luxo;
   }
+  if (mId.includes('prime-intellect') || mId.includes('intellect')) return LOGO_REGISTRY.primeintellect;
+  if (mId.includes('recursive') || mId.includes('flint')) return LOGO_REGISTRY.recursive;
+  if (mId.includes('solar') || mId.includes('upstage')) return LOGO_REGISTRY.upstage;
+  if (mId.includes('subquadratic') || mId.includes('savant')) return LOGO_REGISTRY.subquadratic;
+  if (mId.includes('stealth/') || mId.includes('glyph-cluster')) return LOGO_REGISTRY.stealth;
+  if (mId.includes('nemotron') || mId.includes('nvidia') || mId.includes('switchyard')) return LOGO_REGISTRY.nvidia;
   if (mId.includes('llama') || mId.startsWith('meta-')) return LOGO_REGISTRY.meta;
   if (mId.includes('claude') || mId.startsWith('anthropic/')) return LOGO_REGISTRY.claude;
   if (mId.includes('gpt-') || mId.includes('chatgpt') || mId.startsWith('openai/') || mId.startsWith('o1') || mId.startsWith('o3') || mId.startsWith('o4')) {

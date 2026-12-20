@@ -39,6 +39,15 @@ import {
 } from 'lucide-react';
 import { LuxoModelId, LuxoUser } from '../types/luxo';
 import {
+  describeFirebaseAuthError,
+  getFirebaseAuthErrorCode,
+  GOOGLE_REDIRECT_PENDING_CODE,
+  sendEmailCode,
+  setPasswordForCurrentUser,
+  signInWithGmailOAuth,
+  verifyEmailCode,
+} from '../firebase';
+import {
   getVoiceOption,
   LUXO_MODELS,
   LUXO_VOICES,
@@ -347,7 +356,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignIn: () => Promise<{ email?: string } | void>;
   onOpenUpgradeModal: () => void;
   isLimitReachedNotice?: boolean;
   onEmailRegister?: (
@@ -357,6 +366,7 @@ interface AuthModalProps {
   ) => Promise<{ verificationSent: boolean }>;
   onEmailSignIn?: (email: string, pass: string) => Promise<void>;
   onPasswordReset?: (email: string) => Promise<void>;
+  onCodeVerified?: (email: string) => void;
   newsletterOptIn?: boolean;
   onToggleNewsletter?: (checked: boolean) => void;
 }
@@ -370,12 +380,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onEmailRegister,
   onEmailSignIn,
   onPasswordReset,
+  onCodeVerified,
   newsletterOptIn = false,
   onToggleNewsletter,
 }) => {
   const [authMode, setAuthMode] = useState<
-    'initial' | 'email-login' | 'email-register' | 'forgot-password'
+    | 'initial'
+    | 'email-login'
+    | 'email-register'
+    | 'forgot-password'
+    | 'set-password'
+    | 'verify-code'
   >('initial');
+  // Kod doğrulandıktan sonra ne yapılacağını belirler
+  const [pendingIntent, setPendingIntent] = useState<'login' | 'register' | 'google'>('login');
+  const [googleLinking, setGoogleLinking] = useState(false);
+  const [emailCode, setEmailCode] = useState('');
+  const [codeSending, setCodeSending] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+  const [showGmailFallback, setShowGmailFallback] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -391,28 +414,175 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setKeepPosted(newsletterOptIn);
   }, [newsletterOptIn]);
 
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
+  /** 6 haneli kodu ister; başarılıysa kod adımına geçer. */
+  const requestLoginCode = async (
+    targetEmail: string,
+    intent?: 'login' | 'register' | 'google',
+  ) => {
+    const effectiveIntent = intent ?? pendingIntent;
+    if (intent) setPendingIntent(intent);
+    setCodeSending(true);
+    setErrorMsg(null);
+    setShowGmailFallback(false);
+    let res: Awaited<ReturnType<typeof sendEmailCode>>;
+    try {
+      res = await sendEmailCode(targetEmail);
+    } catch {
+      res = { ok: false, error: 'Kod gönderilemedi. Bağlantınızı kontrol edip tekrar deneyin.' };
+    }
+    setCodeSending(false);
+    if (!res.ok) {
+      setErrorMessageSafe(res.error || 'Kod gönderilemedi.');
+      setShowGmailFallback(true);
+      setAuthMode('verify-code');
+      return false;
+    }
+    setEmailCode('');
+    setAuthMode('verify-code');
+    setResendIn(res.resendAfterSec ?? 60);
+    setSuccessMsg(
+      effectiveIntent === 'register'
+        ? 'E-posta adresinize 6 haneli doğrulama kodu gönderdik. Kodu girince hesabınız oluşturulacak.'
+        : 'E-posta adresinize 6 haneli bir kod gönderdik. Kod 10 dakika geçerlidir; gelmediyse spam klasörüne bakın.',
+    );
+    return true;
+  };
+
+  /** 6 haneli kodu kullanıcının kendi Gmail hesabı üzerinden gönderir. */
+  const requestCodeViaGmail = async (targetEmail: string) => {
+    setCodeSending(true);
+    setErrorMsg(null);
+    try {
+      const { accessToken } = await signInWithGmailOAuth();
+      const res = await sendEmailCode(targetEmail, accessToken);
+      if (!res.ok) {
+        setErrorMessageSafe(res.error || 'Kod gönderilemedi.');
+        return;
+      }
+      setShowGmailFallback(false);
+      setEmailCode('');
+      setAuthMode('verify-code');
+      setResendIn(res.resendAfterSec ?? 60);
+      setSuccessMsg(
+        '6 haneli kodu Gmail hesabınızdan gönderdik. Kod 10 dakika geçerlidir; gelmediyse spam klasörüne bakın.',
+      );
+    } catch (err: unknown) {
+      const code = getFirebaseAuthErrorCode(err);
+      const raw = err instanceof Error ? err.message : '';
+      if (code === 'auth/access_denied' || raw.includes('access_denied')) {
+        setErrorMessageSafe(
+          'Google, Gmail iznini onaylamadı (access_denied). Bu hesap Google Cloud izin ekranında test kullanıcısı olarak tanımlı değil ya da Gmail izinleri eklenmemiş olabilir. Kurucu hesabı için Google Cloud → APIs & Services → OAuth consent screen → Test users bölümüne adresinizi ekleyin; Gmail API etkin olmalı.',
+        );
+      } else {
+        setErrorMessageSafe(
+          'Gmail bağlantısı kurulamadı: ' + (raw || 'bilinmeyen hata'),
+        );
+      }
+    } finally {
+      setCodeSending(false);
+    }
+  };
+
+  /** Kodu atlayıp (gönderim yapılamadığında) doğrudan şifreyle işlemi tamamlar. */
+  const completeWithoutCode = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      if (pendingIntent === 'register') {
+        if (!password || password.length < 6) {
+          setErrorMessageSafe('Şifreniz en az 6 karakter olmalıdır.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setErrorMessageSafe('Girdiğiniz şifreler eşleşmiyor. Lütfen kontrol edin.');
+          return;
+        }
+        if (!onEmailRegister) {
+          setErrorMessageSafe('E-posta kaydı şu anda kullanılamıyor.');
+          return;
+        }
+        await onEmailRegister(cleanEmail, password, displayName.trim() || 'Theo Kullanıcısı');
+        setSuccessMsg('Hesabınız oluşturuldu ve oturum açıldı.');
+        setTimeout(() => onClose(), 1000);
+      } else if (pendingIntent === 'login') {
+        if (!onEmailSignIn) {
+          setErrorMessageSafe('E-posta girişi şu anda kullanılamıyor.');
+          return;
+        }
+        await onEmailSignIn(cleanEmail, password);
+        setSuccessMsg('Başarıyla giriş yapıldı!');
+        setTimeout(() => onClose(), 700);
+      } else {
+        onCodeVerified?.(cleanEmail);
+        onClose();
+      }
+    } catch (err: unknown) {
+      const raw = err instanceof Error ? err.message : '';
+      if (raw.includes('wrong-password') || raw.includes('invalid-credential')) {
+        setErrorMessageSafe('E-posta veya şifre hatalı. Lütfen tekrar deneyin.');
+      } else if (raw.includes('email-already-in-use')) {
+        setErrorMessageSafe('Bu e-posta adresi zaten kullanımda. Lütfen giriş yapın.');
+      } else {
+        setErrorMessageSafe('Kimlik doğrulama hatası: ' + raw);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   if (!isOpen) return null;
 
   function setErrorMessageSafe(msg: string) {
     setErrorMsg(sanitizeLuxoBrand(msg));
   }
 
+  // E-posta + şifre + kod ile doğrulama şu an bakımda; yalnızca Google ile giriş açık.
+  const AUTH_MAINTENANCE = true;
+
   const handleGoogleClick = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
     setLoading(true);
     try {
-      await onGoogleSignIn();
-      onClose();
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : '';
-      if (raw.includes('popup-closed-by-user')) {
-        setErrorMessageSafe('Google giriş penceresi kapatıldı.');
-      } else {
-        setErrorMessageSafe(
-          'Google ile bağlantı kurulamadı. Lütfen tarayıcı açılır pencere iznini kontrol edin.'
+      const result = await onGoogleSignIn();
+      const signedEmail =
+        (result && typeof result === 'object' && 'email' in result && result.email) ||
+        email.trim().toLowerCase();
+      if (AUTH_MAINTENANCE) {
+        setSuccessMsg(
+          signedEmail
+            ? `Google ile giriş yapıldı: ${signedEmail}`
+            : 'Google ile giriş yapıldı.',
         );
+        setTimeout(() => onClose(), 700);
+        return;
       }
+      if (!signedEmail) {
+        onClose();
+        return;
+      }
+      // Google ile giriş yapıldı → şifre belirleme adımına geç
+      setEmail(signedEmail);
+      setPendingIntent('google');
+      setPassword('');
+      setConfirmPassword('');
+      setShowPassword(false);
+      setShowGmailFallback(false);
+      setAuthMode('set-password');
+      setSuccessMsg('Google ile giriş yapıldı. Şimdi hesabınız için bir şifre belirleyin.');
+    } catch (err: unknown) {
+      if (getFirebaseAuthErrorCode(err) === GOOGLE_REDIRECT_PENDING_CODE) {
+        setErrorMessageSafe(describeFirebaseAuthError(err));
+        return;
+      }
+      setErrorMessageSafe(describeFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -426,6 +596,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setErrorMsg('Lütfen geçerli bir e-posta adresi girin.');
       return;
     }
+    setPendingIntent('login');
     setAuthMode('email-login');
   };
 
@@ -442,6 +613,98 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (authMode === 'initial') {
       setAuthMode('email-login');
+      return;
+    }
+
+    if (authMode === 'verify-code') {
+      const code = emailCode.replace(/\D/g, '');
+      if (code.length !== 6) {
+        setErrorMsg('Kod 6 haneli olmalı.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await verifyEmailCode(cleanEmail, code);
+        if (!res.ok) {
+          setErrorMsg(res.error || 'Kod doğrulanamadı.');
+          return;
+        }
+        if (pendingIntent === 'register') {
+          if (!password || password.length < 6) {
+            setErrorMsg('Şifreniz en az 6 karakter olmalıdır. Lütfen baştan başlayın.');
+            return;
+          }
+          if (!onEmailRegister) {
+            setErrorMsg('E-posta kaydı şu anda kullanılamıyor.');
+            return;
+          }
+          await onEmailRegister(cleanEmail, password, displayName.trim() || 'Theo Kullanıcısı');
+          onCodeVerified?.(cleanEmail);
+          setSuccessMsg('E-posta adresiniz doğrulandı, hesabınız oluşturuldu!');
+          setTimeout(() => onClose(), 1200);
+          return;
+        }
+        if (pendingIntent === 'login') {
+          if (!onEmailSignIn) {
+            setErrorMsg('E-posta girişi şu anda kullanılamıyor.');
+            return;
+          }
+          await onEmailSignIn(cleanEmail, password);
+          onCodeVerified?.(cleanEmail);
+          setSuccessMsg('E-posta adresiniz doğrulandı, giriş yapıldı!');
+          setTimeout(() => onClose(), 900);
+          return;
+        }
+        // Google ile giriş: oturum zaten açık
+        setSuccessMsg('E-posta adresiniz doğrulandı!');
+        onCodeVerified?.(cleanEmail);
+        setTimeout(() => onClose(), 1200);
+      } catch (err: unknown) {
+        const raw = err instanceof Error ? err.message : '';
+        if (raw.includes('email-already-in-use')) {
+          setErrorMsg('Bu e-posta adresi zaten kullanımda. Lütfen giriş yapın.');
+        } else if (raw.includes('wrong-password') || raw.includes('invalid-credential')) {
+          setErrorMsg('E-posta veya şifre hatalı. Lütfen tekrar deneyin.');
+        } else {
+          setErrorMsg('İşlem tamamlanamadı: ' + raw);
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (authMode === 'set-password') {
+      if (!password || password.length < 6) {
+        setErrorMsg('Şifreniz güvenliğiniz için en az 6 karakter olmalıdır.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('Girdiğiniz şifreler eşleşmiyor. Lütfen kontrol edin.');
+        return;
+      }
+      setLoading(true);
+      setGoogleLinking(true);
+      try {
+        const linked = await setPasswordForCurrentUser(password);
+        if (!linked.ok) {
+          setErrorMsg(linked.message || 'Şifre belirlenemedi. Lütfen tekrar deneyin.');
+          return;
+        }
+        setSuccessMsg(
+          linked.alreadyHadPassword
+            ? 'Şifreniz güncellendi. Şimdi e-posta adresinize gönderilen kodu girin.'
+            : 'Şifreniz belirlendi. Şimdi e-posta adresinize gönderilen kodu girin.',
+        );
+        await requestLoginCode(cleanEmail, 'google');
+      } catch (err: unknown) {
+        setErrorMsg(
+          'Şifre belirlenemedi: ' + (err instanceof Error ? err.message : 'bilinmeyen hata'),
+        );
+      } finally {
+        setGoogleLinking(false);
+        setLoading(false);
+      }
       return;
     }
 
@@ -479,52 +742,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    setLoading(true);
-    try {
-      if (authMode === 'email-register') {
-        if (!onEmailRegister) {
-          setErrorMsg('E-posta kaydı şu anda kullanılamıyor.');
-          return;
-        }
-        const res = await onEmailRegister(
-          cleanEmail,
-          password,
-          displayName.trim() || 'Theo Kullanıcısı'
-        );
-        if (res.verificationSent) {
-          setSuccessMsg(
-            'Hesabınız oluşturuldu! Doğrulama bağlantısı e-posta adresinize gönderildi.'
-          );
-        } else {
-          setSuccessMsg('Hesabınız oluşturuldu ve oturum açıldı.');
-        }
-        setTimeout(() => onClose(), 1300);
-      } else if (authMode === 'email-login') {
-        if (!onEmailSignIn) {
-          setErrorMsg('E-posta girişi şu anda kullanılamıyor.');
-          return;
-        }
-        await onEmailSignIn(cleanEmail, password);
-        setSuccessMsg('Başarıyla giriş yapıldı!');
-        setTimeout(() => onClose(), 700);
+    // Şifre adımı tamam: önce 6 haneli kodu gönder, kod doğrulanınca giriş/kayıt tamamlanır.
+    if (authMode === 'email-register') {
+      if (!onEmailRegister) {
+        setErrorMsg('E-posta kaydı şu anda kullanılamıyor.');
+        return;
       }
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : '';
-      if (raw.includes('email-already-in-use')) {
-        setErrorMsg('Bu e-posta adresi zaten kullanımda. Lütfen giriş yapın.');
-      } else if (raw.includes('operation-not-allowed')) {
-        setErrorMsg(
-          'E-posta/şifre sağlayıcısı henüz aktif değil; Google ile tek tıkla devam edebilirsiniz.'
-        );
-      } else if (raw.includes('wrong-password') || raw.includes('invalid-credential')) {
-        setErrorMsg('E-posta veya şifre hatalı. Lütfen tekrar deneyin.');
-      } else if (raw.includes('user-not-found')) {
-        setErrorMsg('Bu e-posta ile kayıtlı hesap bulunamadı. Kayıt olabilirsiniz.');
-      } else {
-        setErrorMsg('Kimlik doğrulama hatası: ' + raw);
+      await requestLoginCode(cleanEmail, 'register');
+      return;
+    }
+    if (authMode === 'email-login') {
+      if (!onEmailSignIn) {
+        setErrorMsg('E-posta girişi şu anda kullanılamıyor.');
+        return;
       }
-    } finally {
-      setLoading(false);
+      await requestLoginCode(cleanEmail, 'login');
+      return;
     }
   };
 
@@ -584,8 +817,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
+        {showGmailFallback && (
+          <div className="mb-4 p-3 rounded-xl bg-stone-100 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] space-y-2">
+            <p className="text-[12px] text-stone-600 dark:text-[#b8b4ac] leading-relaxed">
+              Kodu kendi Gmail hesabından göndermemi ister misin? Google izni istenir, kodu senin
+              adresinden alıcıya iletir.
+            </p>
+            <button
+              type="button"
+              data-testid="auth-gmail-send-code-btn"
+              disabled={codeSending || !email.includes('@')}
+              onClick={() => void requestCodeViaGmail(email.trim().toLowerCase())}
+              className="w-full py-2.5 px-4 rounded-xl bg-white dark:bg-[#232220] hover:bg-stone-50 dark:hover:bg-[#2e2d29] border border-stone-200 dark:border-[#44423c] text-[#1b1a18] dark:text-[#f3f2ee] text-[13px] font-medium transition cursor-pointer disabled:opacity-50"
+            >
+              {codeSending ? 'Gmail bağlanıyor…' : 'Gmail hesabımla kod gönder'}
+            </button>
+          </div>
+        )}
+
         <div className="space-y-4">
           {/* Primary Google Sign In Button matching Screenshot 195130 */}
+          {authMode !== 'set-password' && authMode !== 'verify-code' && (
+          <>
           <button
             type="button"
             data-testid="auth-google-btn"
@@ -620,21 +873,40 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </span>
           </button>
 
-          <div className="text-center text-[11px] font-medium tracking-wider uppercase text-stone-400 dark:text-[#9e9b94] py-0.5">
-            VEYA
-          </div>
+          </>
+          )}
+
+          {AUTH_MAINTENANCE && (
+            <div
+              data-testid="auth-maintenance-notice"
+              className="rounded-2xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 p-4 space-y-2"
+            >
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-amber-800 dark:text-amber-300">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>E-posta ve kod ile doğrulama bakımda</span>
+              </div>
+              <p className="text-[12px] text-amber-800/80 dark:text-amber-200/70 leading-relaxed">
+                E-posta + şifre + kod ile giriş/kayıt şu anda bakımda. Bu süre boyunca yalnızca
+                Google hesabınızla giriş yapabilirsiniz. Yukarıdaki{' '}
+                <span className="font-medium">Google ile devam edin</span> düğmesine basın.
+              </p>
+            </div>
+          )}
 
           {/* Email Form */}
+          {!AUTH_MAINTENANCE && (
           <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="E-postanız"
-              aria-label="E-postanız"
-              data-testid="auth-email-input"
-              className="w-full px-3.5 py-3 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[14px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#8c8982] focus:outline-hidden focus:border-stone-400 dark:focus:border-[#5b5850]"
-            />
+            {authMode !== 'verify-code' && authMode !== 'set-password' && (
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="E-postanız"
+                aria-label="E-postanız"
+                data-testid="auth-email-input"
+                className="w-full px-3.5 py-3 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[14px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#8c8982] focus:outline-hidden focus:border-stone-400 dark:focus:border-[#5b5850]"
+              />
+            )}
 
             {authMode === 'initial' ? (
               <button
@@ -648,11 +920,154 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             ) : (
               <div className="space-y-2.5 pt-1">
+                {authMode === 'verify-code' ? (
+                  <div className="space-y-2.5">
+                    <p className="text-[12px] text-stone-600 dark:text-[#b8b4ac]">
+                      Kod gönderilen adres:{' '}
+                      <span className="font-medium text-[#1b1a18] dark:text-[#f3f2ee]">{email}</span>
+                    </p>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      value={emailCode}
+                      onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 haneli kod"
+                      aria-label="6 haneli doğrulama kodu"
+                      data-testid="auth-code-input"
+                      className="w-full text-center tracking-[0.4em] font-mono text-[18px] px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading || emailCode.length !== 6}
+                      className="w-full py-3 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-[#2d2c28] dark:hover:bg-[#35342f] border border-stone-200 dark:border-[#44423c] text-[#1b1a18] dark:text-[#f3f2ee] text-[14px] font-medium transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>Kodu Doğrula</span>
+                    </button>
+                    <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-[#9e9b94]">
+                      <button
+                        type="button"
+                        disabled={codeSending || resendIn > 0}
+                        onClick={() => void requestLoginCode(email.trim().toLowerCase())}
+                        className="text-sky-500 hover:underline cursor-pointer disabled:opacity-50 disabled:no-underline"
+                      >
+                        {resendIn > 0
+                          ? `Kodu tekrar gönder (${resendIn} sn)`
+                          : codeSending
+                          ? 'Gönderiliyor…'
+                          : 'Kodu tekrar gönder'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthMode(
+                            pendingIntent === 'google'
+                              ? 'set-password'
+                              : pendingIntent === 'register'
+                              ? 'email-register'
+                              : 'email-login',
+                          );
+                          setErrorMsg(null);
+                          setSuccessMsg(null);
+                          setShowGmailFallback(false);
+                        }}
+                        className="hover:underline cursor-pointer"
+                      >
+                        Geri dön
+                      </button>
+                    </div>
+                    {showGmailFallback && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void completeWithoutCode()}
+                        className="w-full py-2.5 px-4 rounded-xl bg-transparent hover:bg-stone-100 dark:hover:bg-[#2e2d29] text-[12px] text-stone-600 dark:text-[#b8b4ac] underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                      >
+                        {pendingIntent === 'register'
+                          ? 'Kodu atla ve hesabı oluştur'
+                          : pendingIntent === 'google'
+                          ? 'Kodu atla ve bitir'
+                          : 'Kodu atla ve şifreyle giriş yap'}
+                      </button>
+                    )}
+                  </div>
+                ) : authMode === 'set-password' ? (
+                  <div className="space-y-2.5">
+                    <p className="text-[12px] text-stone-600 dark:text-[#b8b4ac]">
+                      <span className="font-medium text-[#1b1a18] dark:text-[#f3f2ee]">{email}</span>{' '}
+                      hesabı için bir şifre belirleyin. Bir sonraki adımda e-posta adresinize
+                      gönderilen 6 haneli kodla doğrulama yapılacak.
+                    </p>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Yeni şifreniz (en az 6 karakter)"
+                        data-testid="auth-set-password-input"
+                        className="w-full pl-3.5 pr-16 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[13px] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-3 top-2.5 text-[11px] font-medium text-stone-500 dark:text-[#9e9b94] hover:text-stone-900 dark:hover:text-white cursor-pointer"
+                      >
+                        {showPassword ? 'Gizle' : 'Göster'}
+                      </button>
+                    </div>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Şifreyi tekrar girin"
+                      data-testid="auth-set-password-confirm-input"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-[#2b2a27] border border-stone-200 dark:border-[#3e3c37] text-[13px] text-[#1b1a18] dark:text-[#f3f2ee] focus:outline-hidden"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loading || googleLinking}
+                      data-testid="auth-set-password-btn"
+                      className="w-full py-3 px-4 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-[#2d2c28] dark:hover:bg-[#35342f] border border-stone-200 dark:border-[#44423c] text-[#1b1a18] dark:text-[#f3f2ee] text-[14px] font-medium transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {(loading || googleLinking) && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>Şifreyi Kaydet ve Kod Gönder</span>
+                    </button>
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        disabled={loading || googleLinking}
+                        data-testid="auth-skip-password-btn"
+                        onClick={async () => {
+                          setErrorMsg(null);
+                          await requestLoginCode(email.trim().toLowerCase(), 'google');
+                        }}
+                        className="text-[11px] text-stone-500 dark:text-[#9e9b94] hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Şifre belirlemeden devam et (Google oturumu açık)
+                      </button>
+                    </div>
+                    {showGmailFallback && (
+                      <p className="text-[11px] text-stone-500 dark:text-[#9e9b94] leading-relaxed">
+                        Kod gönderilemedi. Yukarıdaki &quot;Gmail hesabımla kod gönder&quot;
+                        seçeneğini kullanabilir ya da &quot;Kodu atla ve bitir&quot; ile devam
+                        edebilirsin.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <>
                 <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-[#9e9b94]">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
+                        setPendingIntent('login');
                         setAuthMode('email-login');
                         setErrorMsg(null);
                       }}
@@ -668,6 +1083,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        setPendingIntent('register');
                         setAuthMode('email-register');
                         setErrorMsg(null);
                       }}
@@ -681,13 +1097,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </button>
                   </div>
                   {authMode === 'email-login' && (
-                    <button
-                      type="button"
-                      onClick={() => setAuthMode('forgot-password')}
-                      className="text-sky-500 hover:underline cursor-pointer"
-                    >
-                      Şifremi unuttum?
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={codeSending}
+                        onClick={() => {
+                          const clean = email.trim().toLowerCase();
+                          if (!clean || !clean.includes('@') || !clean.includes('.')) {
+                            setErrorMsg('Lütfen geçerli bir e-posta adresi girin.');
+                            return;
+                          }
+                          void requestLoginCode(clean, 'login');
+                        }}
+                        data-testid="auth-send-code-btn"
+                        className="text-sky-500 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        {codeSending ? 'Kod gönderiliyor…' : 'Kod ile doğrula'}
+                      </button>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        onClick={() => setAuthMode('forgot-password')}
+                        className="text-sky-500 hover:underline cursor-pointer"
+                      >
+                        Şifremi unuttum?
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -744,15 +1179,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {loading && <Loader2 className="w-4 h-4 animate-spin" />}
                   <span>
                     {authMode === 'email-register'
-                      ? 'Hesap Oluştur'
+                      ? 'Şifreyi Belirle ve Kod Gönder'
                       : authMode === 'forgot-password'
                       ? 'Sıfırlama Bağlantısı Gönder'
-                      : 'E-posta ile Giriş Yap'}
+                      : 'Şifreyi Gir ve Kod Gönder'}
                   </span>
                 </button>
+                  </>
+                )}
               </div>
             )}
           </form>
+          )}
 
           {/* Opt-in Checkbox matching Screenshot 195130 */}
           <label className="flex items-center gap-2.5 pt-1 text-[13px] text-stone-700 dark:text-[#d5d2c9] cursor-pointer">

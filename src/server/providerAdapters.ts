@@ -101,12 +101,6 @@ export function getEnvStatus(): EnvStatusMap {
  * Reads provider secret key securely from process.env on the server.
  */
 function getProviderSecret(provider: ProviderType): string {
-  if (provider === 'gemini') {
-    return (process.env.GEMINI_API_KEY || '').trim();
-  }
-  if (provider === 'openrouter') {
-    return (process.env.OPENROUTER_API_KEY || '').trim();
-  }
   if (provider === 'unorouter') {
     return (
       process.env.UNOROUTER_API_KEY ||
@@ -114,7 +108,8 @@ function getProviderSecret(provider: ProviderType): string {
       ''
     ).trim();
   }
-  return '';
+  const envName = PROVIDER_CONFIGS[provider]?.secretEnvName;
+  return envName ? String(process.env[envName] || '').trim() : '';
 }
 
 /**
@@ -127,20 +122,17 @@ export function formatTurkishProviderError(
   rawMsg: string
 ): string {
   const providerLabel =
-    provider === 'openrouter'
-      ? 'OpenRouter'
-      : provider === 'unorouter'
-        ? 'UnoRouter'
-        : 'Google Gemini';
+    provider === 'gemini'
+      ? 'Google Gemini'
+      : PROVIDER_CONFIGS[provider]?.name || provider;
 
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     const keyName =
-      provider === 'openrouter'
-        ? 'OPENROUTER_API_KEY'
-        : provider === 'unorouter'
-          ? 'UNOROUTER_API_KEY'
-          : 'GEMINI_API_KEY';
+      PROVIDER_CONFIGS[provider]?.secretEnvName || 'API_KEY';
     return `${providerLabel} API anahtarı geçersiz veya eksik (${keyName}). Lütfen sunucu Secrets / ortam değişkenlerini kontrol edin.`;
+  }
+  if (status === 403) {
+    return `${providerLabel} üzerinde "${model}" modeline erişim izni yok (HTTP 403). Anahtar geçerli; bu model mevcut planda açık olmayabilir. Farklı bir model seçin.`;
   }
   if (status === 402) {
     return `${providerLabel} hesap kredisi veya bakiyesi yetersiz (HTTP 402). Lütfen sağlayıcı panelinden bakiye yükleyin veya ücretsiz modellere geçin.`;
@@ -267,6 +259,26 @@ export function resolveProviderAndModel(requestedModel: string): {
       defaultMaxTokens: 4096,
       knownInConfig: false,
     };
+  }
+
+  // Çok modelli yönlendiriciler: "<sağlayıcı>:<upstream-model>" (ör. "requesty:google/gemma-4-31b-it")
+  const prefixedMatch = clean.match(/^([a-z][a-z0-9-]*):(.+)$/i);
+  if (prefixedMatch) {
+    const prefix = prefixedMatch[1].toLowerCase() as ProviderType;
+    if (
+      prefix !== 'gemini' &&
+      PROVIDER_CONFIGS[prefix] &&
+      prefixedMatch[2].trim()
+    ) {
+      const upstream = prefixedMatch[2].trim();
+      return {
+        provider: prefix,
+        upstreamModel: upstream,
+        isReasoning: /\b(r1|reason|thinking|o1|o3|o4)\b/i.test(upstream),
+        defaultMaxTokens: 4096,
+        knownInConfig: false,
+      };
+    }
   }
 
   if (clean.includes('/')) {
@@ -416,11 +428,7 @@ export async function streamChat(
 
   if (!secretKey) {
     const keyName =
-      resolved.provider === 'openrouter'
-        ? 'OPENROUTER_API_KEY'
-        : resolved.provider === 'unorouter'
-          ? 'UNOROUTER_API_KEY'
-          : 'GEMINI_API_KEY';
+      PROVIDER_CONFIGS[resolved.provider]?.secretEnvName || 'API_KEY';
     const errMsg = `${PROVIDER_CONFIGS[resolved.provider].name} API anahtarı (${keyName}) sunucuda tanımlı değil. Lütfen platform Settings > Secrets bölümünden ekleyin.`;
     const errDetail: TechnicalErrorDetail = {
       requestId,
@@ -768,7 +776,7 @@ async function executeGeminiOfficial(opts: {
  */
 export async function executeOpenAiCompatibleWithRetry(opts: {
   requestId: string;
-  provider: 'openrouter' | 'unorouter';
+  provider: Exclude<ProviderType, 'gemini'>;
   model: string;
   messages: ChatMessagePayload[];
   system: string;
@@ -898,7 +906,7 @@ export async function executeOpenAiCompatibleWithRetry(opts: {
 
 async function executeOpenAiCompatibleSingle(opts: {
   requestId: string;
-  provider: 'openrouter' | 'unorouter';
+  provider: Exclude<ProviderType, 'gemini'>;
   model: string;
   messages: ChatMessagePayload[];
   system: string;
@@ -1348,14 +1356,15 @@ export async function validateConfiguredModels(): Promise<{
   }> = [];
 
   const warnings: string[] = [];
-  const providerResults: Record<
+  const providerResults = Object.fromEntries(
+    (Object.keys(PROVIDER_CONFIGS) as ProviderType[]).map((id) => [
+      id,
+      { ok: false, count: 0 },
+    ])
+  ) as Record<
     ProviderType,
     { ok: boolean; count: number; warning?: string; error?: string }
-  > = {
-    gemini: { ok: false, count: 0 },
-    openrouter: { ok: false, count: 0 },
-    unorouter: { ok: false, count: 0 },
-  };
+  >;
 
   const envs = getEnvStatus();
 

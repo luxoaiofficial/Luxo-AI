@@ -67,7 +67,7 @@ function readFirebaseProjectId(): string {
       if (parsed?.projectId) return String(parsed.projectId).trim();
     }
   } catch {}
-  return process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0533610574';
+  return process.env.FIREBASE_PROJECT_ID || 'inbound-descent-512711-i5';
 }
 
 const PLATFORM_STATE_FILE = '/tmp/luxo_v2_platform_state.json';
@@ -429,6 +429,32 @@ export function getExpandedProviderConnectionStatus(): ProviderConnectionStatusM
       unoConfigured &&
       liveVerificationState.unorouter.verified &&
       unoVerifiedCount > 0,
+    requesty: isOtherVerified('requesty', hasConfiguredEnvSecret('REQUESTY_API_KEY')),
+    kilo: isOtherVerified('kilo', hasConfiguredEnvSecret('KILO_API_KEY')),
+    'vercel-gateway': isOtherVerified(
+      'vercel-gateway',
+      hasConfiguredEnvSecret('VERCEL_AI_GATEWAY_API_KEY')
+    ),
+    aimlapi: isOtherVerified('aimlapi', hasConfiguredEnvSecret('AIMLAPI_KEY')),
+    electronhub: isOtherVerified(
+      'electronhub',
+      hasConfiguredEnvSecret('ELECTRONHUB_API_KEY')
+    ),
+    routeway: isOtherVerified('routeway', hasConfiguredEnvSecret('ROUTEWAY_API_KEY')),
+    bazaarlink: isOtherVerified(
+      'bazaarlink',
+      hasConfiguredEnvSecret('BAZAARLINK_API_KEY')
+    ),
+    'opencode-zen': isOtherVerified(
+      'opencode-zen',
+      hasConfiguredEnvSecret('OPENCODE_ZEN_API_KEY')
+    ),
+    chutes: isOtherVerified('chutes', hasConfiguredEnvSecret('CHUTES_API_KEY')),
+    tokenrouter: isOtherVerified(
+      'tokenrouter',
+      hasConfiguredEnvSecret('TOKENROUTER_API_KEY')
+    ),
+    openllm: isOtherVerified('openllm', hasConfiguredEnvSecret('OPENLLM_API_KEY')),
   };
   for (const cp of platformState.customProviders) {
     if (!cp.enabled) {
@@ -3076,6 +3102,247 @@ export async function verifyOtherConfiguredProviders(): Promise<void> {
   }
 }
 
+// ---------- Router Otomatik Model Senkronu (OpenRouter + Kilo + Vercel AI Gateway) ----------
+// Modeller /v1/models listesinden çekilir ve kataloga otomatik eklenir.
+// Ücretli modeller de eklenir; zero-cost politikası (createInitialPlatformState'te
+// enabled:false) hangi modellerin çalıştırılacağını belirler — varsayılan olarak
+// ücretsiz modeller çalışır, ücretli modeller "kredi gerekli" olarak görünür.
+
+const ROUTER_SYNC_TTL_MS = 10 * 60 * 1000;
+const ROUTER_SYNC_PROVIDERS = new Set(['openrouter', 'kilo', 'vercel-gateway']);
+const routerSyncState: Record<
+  string,
+  { lastSyncAt: number; promise: Promise<unknown> | null }
+> = {};
+
+interface RouterSyncResult {
+  ok: boolean;
+  configured: boolean;
+  syncedCount: number;
+  addedCount: number;
+  removedCount: number;
+  lastSyncAt: number | null;
+  error?: string;
+}
+
+type RouterModelRaw = {
+  id?: string;
+  name?: string;
+  context_length?: number;
+  context_window?: number;
+  max_tokens?: number;
+  top_provider?: {
+    context_length?: number;
+    max_completion_tokens?: number;
+    max_tokens?: number;
+  };
+  pricing?: {
+    prompt?: string | number;
+    completion?: string | number;
+    input?: string | number;
+    output?: string | number;
+    request?: string | number;
+  };
+  architecture?: { modality?: string; input_modalities?: string[] };
+};
+
+function classifyRouterModelPricing(
+  providerName: string,
+  modelId: string,
+  model: RouterModelRaw
+): { status: ModelPricingTierStatus; detail: string } {
+  const pricing = model.pricing || {};
+  if (modelId.endsWith(':free') || modelId.includes('-free')) {
+    return { status: 'FREE', detail: `${providerName} ücretsiz (free) rota` };
+  }
+  const freeRouter =
+    modelId === 'kilo-auto/free' ||
+    modelId === 'kilo-auto/efficient' ||
+    modelId.toLowerCase().includes('auto/free');
+  if (freeRouter) {
+    return { status: 'FREE', detail: `${providerName} ücretsiz otomatik yönlendirici` };
+  }
+  const prompt = Number(pricing.prompt ?? pricing.input);
+  const completion = Number(pricing.completion ?? pricing.output);
+  const hasPricing =
+    (pricing.prompt !== undefined || pricing.input !== undefined) &&
+    (pricing.completion !== undefined || pricing.output !== undefined);
+  if (hasPricing && prompt === 0 && completion === 0) {
+    return { status: 'FREE', detail: 'Sıfır ücretli ($0) model' };
+  }
+  if (hasPricing && prompt > 0) {
+    return { status: 'PAID', detail: `${providerName} ücretli model (kredi gerekli)` };
+  }
+  if (providerName === 'Kilo Gateway' || providerName === 'Vercel AI Gateway') {
+    return { status: 'FREE_TIER', detail: `${providerName} ücretsiz katman/kredi ile kullanılabilir` };
+  }
+  return { status: 'UNKNOWN', detail: `${providerName} modeli` };
+}
+
+function normalizeRouterModelsPayload(
+  providerId: string,
+  providerName: string,
+  logoKey: string,
+  payload: { data?: RouterModelRaw[] },
+  nowMs: number
+): DiscoveredModelCandidate[] {
+  const list = Array.isArray(payload?.data) ? payload.data : [];
+  const results: DiscoveredModelCandidate[] = [];
+  for (const m of list) {
+    const rawId = String(m.id || '').trim();
+    if (!rawId) continue;
+    if (/whisper|tts|embedding|rerank|flux|dall-e|imagetext|image-|video|audio/i.test(rawId)) {
+      continue;
+    }
+    const modality = String(m.architecture?.modality || '').toLowerCase();
+    const inputMods = Array.isArray(m.architecture?.input_modalities)
+      ? m.architecture.input_modalities
+      : [];
+    const caps = ['Text', 'Streaming'];
+    if (modality.includes('image') || inputMods.includes('image')) caps.push('Vision');
+    if (/coder|code|devstral|glm-5|qwen3-30b|deepseek-coder/i.test(rawId)) caps.push('Code');
+    if (/r1|reasoning|thinking|o3|o4|qwq|reasoner/i.test(rawId)) caps.push('Reasoning');
+    const pricing = classifyRouterModelPricing(providerName, rawId, m);
+    const logo = resolveLogoForEntity({ provider: providerId, modelId: rawId, logoKey });
+    results.push({
+      id: `${providerId}:${rawId.replace(/[^a-zA-Z0-9._-]/g, '_')}`,
+      upstreamModelId: rawId,
+      providerId,
+      providerLabel: providerName,
+      displayName: `${providerName} · ${String(m.name || rawId)}`,
+      contextLength:
+        Number(m.context_length ?? m.context_window ?? m.top_provider?.context_length) ||
+        128000,
+      maxOutputTokens:
+        Number(m.top_provider?.max_completion_tokens ?? m.top_provider?.max_tokens ?? m.max_tokens) ||
+        8192,
+      capabilities: caps,
+      pricingStatus: pricing.status,
+      pricingDetail: pricing.detail,
+      logoKey: logo.key,
+      discoveredAt: nowMs,
+      status: 'approved',
+    });
+  }
+  return results;
+}
+
+async function syncRouterProviderModels(providerId: string): Promise<RouterSyncResult> {
+  const providerCfg = getAllPlatformProviders().find((p) => p.id === providerId);
+  if (!providerCfg) {
+    return {
+      ok: false,
+      configured: false,
+      syncedCount: 0,
+      addedCount: 0,
+      removedCount: 0,
+      lastSyncAt: null,
+      error: `Sağlayıcı bulunamadı: ${providerId}`,
+    };
+  }
+  const secretKey = String(process.env[providerCfg.secretEnvName] || '').trim();
+  const hasSecret = hasConfiguredEnvSecret(providerCfg.secretEnvName);
+  const configured = hasSecret;
+  const st = (routerSyncState[providerId] ??= { lastSyncAt: 0, promise: null });
+  const now = Date.now();
+  if (st.lastSyncAt > 0 && now - st.lastSyncAt < ROUTER_SYNC_TTL_MS) {
+    return {
+      ok: true,
+      configured,
+      syncedCount: platformState.customModels.filter(
+        (m) => m.providerId === providerId && m.enabled !== false
+      ).length,
+      addedCount: 0,
+      removedCount: 0,
+      lastSyncAt: st.lastSyncAt,
+    };
+  }
+  if (st.promise) return st.promise as Promise<RouterSyncResult>;
+
+  st.promise = (async (): Promise<RouterSyncResult> => {
+    try {
+      const ssrf = validateCustomProviderUrl(String(providerCfg.modelsEndpoint || ''));
+      if (!ssrf.valid || !ssrf.normalizedUrl) {
+        throw new Error(`Geçersiz modelsEndpoint: ${providerCfg.modelsEndpoint}`);
+      }
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (hasSecret) headers.Authorization = `Bearer ${secretKey}`;
+      const resp = await fetch(ssrf.normalizedUrl, {
+        signal: AbortSignal.timeout(15000),
+        headers,
+      });
+      if (!resp.ok) {
+        throw new Error(`${providerCfg.name} /v1/models HTTP ${resp.status}`);
+      }
+      const json = (await resp.json()) as { data?: RouterModelRaw[] };
+      const nowMs = Date.now();
+      const candidates = normalizeRouterModelsPayload(
+        providerCfg.id,
+        providerCfg.name,
+        providerCfg.logoKey,
+        json,
+        nowMs
+      );
+      const disabledSet = new Set(platformState.disabledModelIds);
+      const previousIds = new Set(
+        platformState.customModels
+          .filter((m) => m.providerId === providerId)
+          .map((m) => m.id)
+      );
+      const nextEntries: CatalogModelEntry[] = candidates.map((cand) => {
+        const promoted = promoteCandidateToCatalogEntry(
+          cand,
+          providerCfg.name,
+          'openai-compatible'
+        );
+        return {
+          ...promoted,
+          enabled: !disabledSet.has(promoted.id),
+          isDiscovered: true,
+        };
+      });
+      const nextIds = new Set(nextEntries.map((e) => e.id));
+      const addedCount = nextEntries.filter((e) => !previousIds.has(e.id)).length;
+      const removedCount = Array.from(previousIds).filter((id) => !nextIds.has(id)).length;
+      const others = platformState.customModels.filter(
+        (m) => m.providerId !== providerId
+      );
+      platformState.customModels = [...nextEntries, ...others];
+      st.lastSyncAt = Date.now();
+      persistPlatformState();
+      return {
+        ok: true,
+        configured,
+        syncedCount: nextEntries.length,
+        addedCount,
+        removedCount,
+        lastSyncAt: st.lastSyncAt,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configured,
+        syncedCount: platformState.customModels.filter(
+          (m) => m.providerId === providerId && m.enabled !== false
+        ).length,
+        addedCount: 0,
+        removedCount: 0,
+        lastSyncAt: st.lastSyncAt || null,
+        error: err instanceof Error ? err.message.slice(0, 200) : String(err),
+      };
+    } finally {
+      st.promise = null;
+    }
+  })();
+  return st.promise as Promise<RouterSyncResult>;
+}
+
+export async function syncConfiguredRouterModels(): Promise<Record<string, RouterSyncResult>> {
+  const ids = Array.from(ROUTER_SYNC_PROVIDERS);
+  const settled = await Promise.all(ids.map((id) => syncRouterProviderModels(id)));
+  return Object.fromEntries(ids.map((id, i) => [id, settled[i]]));
+}
+
 export async function verifyAllConfiguredProviders(params?: {
   force?: boolean;
 }): Promise<void> {
@@ -3099,6 +3366,7 @@ export async function verifyAllConfiguredProviders(params?: {
           ? syncAndVerifyUnoRouterModels({ force: Boolean(params?.force), probeAll: true })
           : Promise.resolve(),
         verifyOtherConfiguredProviders(),
+        syncConfiguredRouterModels().catch(() => undefined),
       ]);
       liveVerificationState.lastFullVerifyAt = Date.now();
     } finally {

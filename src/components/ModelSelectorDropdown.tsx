@@ -89,6 +89,20 @@ interface ModelSelectorDropdownProps {
 
 type CategoryFilterValue = 'Tümü' | 'Google Gemini' | 'OpenRouter' | 'UnoRouter' | LuxoModelCategory | string;
 
+// Modelin altında görünen sağlayıcı (nereden geldiği) logosu
+const PROVIDER_LOGO_PATHS: Record<string, string> = {
+  openrouter: '/logos/providers/openrouter.png',
+  kilo: '/logos/providers/kilo.png',
+  tokenrouter: '/logos/providers/tokenrouter.png',
+  openllm: '/logos/providers/openllm.png',
+  google: '/logos/providers/google.png',
+  gemini: '/logos/providers/google.png',
+};
+
+function providerLogoPath(provider?: string): string {
+  return PROVIDER_LOGO_PATHS[String(provider || '').toLowerCase()] || '';
+}
+
 function isChatCapableCatalogEntry(entry: CatalogModelEntry): boolean {
   const caps = Array.isArray(entry.capabilities) ? entry.capabilities : [];
   if (caps.length === 0) return true;
@@ -108,15 +122,16 @@ function catalogEntryToModelConfig(entry: CatalogModelEntry): LuxoModelConfig {
     qwen: 'Mistral & Qwen',
     xai: 'Grok & Meta Llama',
   };
-  // Sadece doğrulanmış 4 canlı ücretsiz model 'free' sayılır. Çalışmayan ve kotalı tüm modeller 'plus' (ücretli) yapılır.
-  const isFree = isModelFreeTier(entry.id);
+  // Katalog yalnızca bağlı sağlayıcıların çalışan modellerini içerir; bu yüzden
+  // çalışan her katalog modeli listede "Ücretsiz" ve seçilebilir olur.
+  const isFree = entry.executable !== false;
   const resolvedCategory = (providerCategoryMap[entry.providerId] ||
     entry.category ||
     'OpenRouter') as LuxoModelCategory;
   return {
     id: entry.id as LuxoModelId,
     name: entry.name || entry.id,
-    badge: isFree ? 'Ücretsiz' : 'Ücretli · Plus',
+    badge: entry.executable !== false ? 'Ücretsiz' : (entry.providerLabel || 'Çalışıyor'),
     category: resolvedCategory,
     provider: entry.providerId as LuxoModelConfig['provider'],
     sdkBackend: entry.adapter || 'openai-compatible',
@@ -131,7 +146,8 @@ function catalogEntryToModelConfig(entry: CatalogModelEntry): LuxoModelConfig {
     thinkingLevel: 'MEDIUM',
     tier: isFree ? 'free' : 'plus',
     contextWindow: `${Math.round((entry.contextLength || 128000) / 1000)}K`,
-    logoUrl: entry.logoPath,
+    logoUrl: entry.sellerLogoPath || entry.logoPath,
+    sellerName: entry.sellerName,
     allowGuest: true,
     capabilities: entry.capabilities?.length ? entry.capabilities : ['Text'],
     maxInputTokens: entry.contextLength || 128000,
@@ -551,7 +567,22 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               )}
             </div>
             <div className="text-[11px] text-stone-500 dark:text-[#9e9b94] truncate tabular-nums flex items-center gap-1">
+              {providerLogoPath(model.provider) && (
+                <img
+                  src={providerLogoPath(model.provider)}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  className="w-3 h-3 rounded-sm object-contain shrink-0"
+                />
+              )}
               <span>{providerMeta?.shortLabel || model.provider || model.category}</span>
+              {model.sellerName && model.sellerName !== (providerMeta?.shortLabel || model.provider) && (
+                <>
+                  <span>·</span>
+                  <span>{model.sellerName}</span>
+                </>
+              )}
               <span>·</span>
               <span
                 className={
@@ -675,7 +706,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                 <div className="text-xs font-semibold text-stone-900 dark:text-[#f3f2ee] tabular-nums flex items-center gap-1.5">
                   <span>Modeller</span>
                   <span className="text-stone-400 dark:text-[#9e9b94] font-normal">
-                    ({activeModels.length} {showExtendedCatalog ? 'model' : 'ücretsiz model'})
+                    ({activeModels.length} model)
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">

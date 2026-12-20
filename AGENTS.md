@@ -1,0 +1,15 @@
+# Proje notları — Luxo AI (Theo AI)
+
+- İçe aktarılan proje: React 18 + Vite 5 + Tailwind 4 arayüzü, `server.ts` içinde Express + WebSocket + Vite middleware olarak çalışır.
+- Çalıştırma: `npm run dev` (`tsx server.ts`). Sunucu `PORT` (varsayılan 3000) üzerinde `0.0.0.0` dinler; önizleme bu komutla başlatılır.
+- Derleme: `npm run build` (`vite build --base=./`, çıktı `dist/`). Tip denetimi: `npm run lint` (`tsc --noEmit`) — şu an temiz.
+- Kilit dosyaları: `package-lock.json` ve `bun.lock` birlikte gelmiş; npm betikleri kullanılıyor, kilit dosyalarını değiştirmeden koru.
+- API anahtarları ortam değişkenlerinden okunur (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY` vb.). Anahtar yoksa uygulama açılır ama ilgili model çağrıları çalışmaz. `.env` dosyası repoda yok.
+- Firebase (Auth + Firestore, paket `firebase` 10.x) `src/firebase.ts` üzerinden bağlıdır; güvenlik kuralları `firestore.rules` içinde.
+- Firebase yapılandırması önce `VITE_FIREBASE_*` ortam değişkenlerine bakar (`.env.example`), `VITE_FIREBASE_PROJECT_ID` boşsa `firebase-applet-config.json` kullanılır.
+- Google girişi popup engellenirse `signInWithRedirect`e düşer; hata mesajları `describeFirebaseAuthError` ile Türkçeleştirilir. Google girişinin çalışması için uygulamanın açıldığı alan adı Firebase Console → Authentication → Settings → Authorized domains listesinde olmalıdır.
+- `server.ts` açılışta Cloudflare tüneli başlatmayı ve tanılama çalıştırmayı dener; internet yoksa sessizce geçer.
+- Çok modelli yönlendiriciler (`src/config/models.ts` içindeki `PROVIDER_CONFIGS` + `src/utils/providerRegistry.ts` içindeki `BUILTIN_PROVIDERS`): openrouter, unorouter (`api.unorouter.com`), gemini, requesty, kilo (`ai-gateway.kilo.ai/api/v1`), vercel-gateway, aimlapi, electronhub, routeway, bazaarlink, opencode-zen, chutes. Model kimliği `<sağlayıcı>:<upstream-model>` biçimindedir; `resolveProviderAndModel` bu ön eki çözer, anahtar `PROVIDER_CONFIGS[id].secretEnvName` ortam değişkeninden okunur. Yeni sağlayıcı eklerken: `ProviderType`, `PROVIDER_CONFIGS`, `BUILTIN_PROVIDERS`, `ProviderConnectionStatusMap`, `getExpandedProviderConnectionStatus` ve gerekirse `EXTENDED_V2_MODELS` güncellenmeli.
+- LLM7.io sağlayıcısı eklenmedi: Aralık 2026 itibarıyla model listesinde $0 katman yok.
+- Yayın (Freecode Publish → Cloudflare Workers): `wrangler.jsonc` + `worker/index.ts` kullanılır. Worker ön yüzü `dist/` (ASSETS) üzerinden sunar; API olarak `/api/chat` (SSE + JSON), `/api/catalog`, `/api/providers/status`, `/api/models`, `/api/models/test`, `/api/routers/sync` desteklenir. Diğer `/api/*` uçları (topluluk, evrim, bilgi tabanı, TTS/video) Worker'da 404 `WORKER_ROUTE_UNAVAILABLE` döner; tam sunucu özellikleri için Express `server.ts` gerekir. Yayından önce `npm run build` ile `dist/` güncellenmeli. Gerekli secret'lar: `KILO_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` (wrangler.jsonc → secrets.required).
+- `public/assets/aistudio` içindeki 20 MB'lık ekran kaydı videosu yayın boyut sınırını aştığı için proje dışına (`/home/ubuntu/project-media-backup/`) taşındı; kodda referansı yok.

@@ -1,13 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
+  linkWithCredential,
+  updatePassword,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User as FirebaseAuthUser,
@@ -33,7 +37,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import bundledFirebaseConfig from '../firebase-applet-config.json';
 import { ChatThread, LuxoModelId, LuxoUser } from './types/luxo';
 import { DEFAULT_WORKING_MODEL_ID } from './utils/tokenLimitsEngine';
 
@@ -58,6 +62,23 @@ const knownChatDocKeys = new Set<string>();
 const knownWorkspaceDocKeys = new Set<string>();
 const knownProjectDocKeys = new Set<string>();
 
+// Kendi Firebase projenizi bağlamak için .env içinde VITE_FIREBASE_* değerlerini
+// tanımlayın (.env.example dosyasına bakın). VITE_FIREBASE_PROJECT_ID boşsa
+// projeyle birlikte gelen firebase-applet-config.json kullanılır.
+const envFirebaseConfig = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined,
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID as string | undefined,
+  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID as string | undefined,
+};
+const firebaseConfig = (
+  envFirebaseConfig.projectId?.trim() ? envFirebaseConfig : bundledFirebaseConfig
+) as typeof bundledFirebaseConfig;
+
 const app = initializeApp(firebaseConfig);
 const firestoreDatabaseId = (
   firebaseConfig as { firestoreDatabaseId?: string }
@@ -69,21 +90,11 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+// Yalnızca gereken en az izinler: gelen kutusu/etiket/silme için modify, gönderme için send.
+// (Gmail izinleri Google'da "kısıtlı" sınıftadır; izin ekranında bu iki kapsamın eklenmesi yeterlidir.)
 export const GMAIL_SCOPES = [
-  'https://mail.google.com/',
-  'https://www.googleapis.com/auth/gmail.addons.current.action.compose',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.action',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.metadata',
-  'https://www.googleapis.com/auth/gmail.addons.current.message.readonly',
-  'https://www.googleapis.com/auth/gmail.compose',
-  'https://www.googleapis.com/auth/gmail.insert',
-  'https://www.googleapis.com/auth/gmail.labels',
-  'https://www.googleapis.com/auth/gmail.metadata',
   'https://www.googleapis.com/auth/gmail.modify',
-  'https://www.googleapis.com/auth/gmail.readonly',
   'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/gmail.settings.basic',
-  'https://www.googleapis.com/auth/gmail.settings.sharing',
 ] as const;
 
 export const gmailGoogleProvider = new GoogleAuthProvider();
@@ -356,14 +367,134 @@ export function buildAvatarInitials(name: string): string {
   return (initials || 'TH').slice(0, 4);
 }
 
+export const GOOGLE_REDIRECT_PENDING_CODE = 'auth/redirect-pending';
+
+export function getFirebaseAuthErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error) {
+    return String((error as { code?: unknown }).code || '');
+  }
+  return '';
+}
+
+// Firebase Auth hata kodlarını kullanıcının anlayacağı Türkçe mesajlara çevirir.
+export function describeFirebaseAuthError(error: unknown): string {
+  const code = getFirebaseAuthErrorCode(error);
+  const host =
+    typeof window !== 'undefined' ? window.location.hostname : 'bu alan adı';
+  switch (code) {
+    case GOOGLE_REDIRECT_PENDING_CODE:
+      return 'Google giriş sayfasına yönlendiriliyorsunuz…';
+    case 'auth/unauthorized-domain':
+      return `Bu alan adı (${host}) Firebase projesinde yetkili değil. Firebase Console → Authentication → Settings → Authorized domains bölümüne ekleyin.`;
+    case 'auth/operation-not-allowed':
+      return 'Google ile giriş Firebase projesinde etkin değil. Firebase Console → Authentication → Sign-in method bölümünden Google sağlayıcısını açın.';
+    case 'auth/network-request-failed':
+      return 'Firebase sunucularına ulaşılamadı. İnternet bağlantınızı kontrol edip tekrar deneyin.';
+    case 'auth/too-many-requests':
+      return 'Çok fazla başarısız deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google giriş penceresi kapatıldı.';
+    case 'auth/popup-blocked':
+      return 'Tarayıcı açılır pencereyi engelledi. Lütfen bu site için açılır pencerelere izin verin.';
+    default:
+      return 'Google ile bağlantı kurulamadı. Lütfen tarayıcı açılır pencere iznini kontrol edin.';
+  }
+}
+
 export async function signInWithGoogleFirebase(): Promise<FirebaseAuthUser> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  return credential.user;
+  try {
+    const credential = await signInWithPopup(auth, googleProvider);
+    return credential.user;
+  } catch (err: unknown) {
+    const code = getFirebaseAuthErrorCode(err);
+    // Popup engellenmişse veya ortam popup desteklemiyorsa tam sayfa yönlendirmeyi dene.
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        const pending = new Error(
+          'Google giriş sayfasına yönlendiriliyor'
+        ) as Error & { code: string };
+        pending.code = GOOGLE_REDIRECT_PENDING_CODE;
+        throw pending;
+      } catch (redirectErr: unknown) {
+        if (getFirebaseAuthErrorCode(redirectErr) === GOOGLE_REDIRECT_PENDING_CODE) {
+          throw redirectErr;
+        }
+        // Yönlendirme de başlatılamadıysa (ör. iframe kısıtı) asıl popup hatasını bildir.
+        throw err;
+      }
+    }
+    throw err;
+  }
 }
 
 export async function signOutFirebase(): Promise<void> {
   clearGmailAccessToken();
   await signOut(auth);
+}
+
+/**
+ * Google ile giriş yapmış kullanıcıya şifre ekler (e-posta/şifre sağlayıcısını bağlar).
+ * Hesapta zaten şifre varsa mevcut şifreyi günceller.
+ */
+export async function setPasswordForCurrentUser(
+  newPassword: string,
+): Promise<{ ok: boolean; alreadyHadPassword?: boolean; message?: string }> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    return { ok: false, message: 'Önce Google hesabınızla giriş yapın.' };
+  }
+  const hasPassword = user.providerData.some((p) => p.providerId === 'password');
+  try {
+    if (hasPassword) {
+      await updatePassword(user, newPassword);
+      return { ok: true, alreadyHadPassword: true };
+    }
+    const credential = EmailAuthProvider.credential(user.email, newPassword);
+    await linkWithCredential(user, credential);
+    return { ok: true };
+  } catch (err: unknown) {
+    const code = getFirebaseAuthErrorCode(err);
+    if (
+      code === 'auth/provider-already-linked' ||
+      code === 'auth/credential-already-in-use' ||
+      code === 'auth/email-already-in-use'
+    ) {
+      try {
+        await updatePassword(user, newPassword);
+        return { ok: true, alreadyHadPassword: true };
+      } catch (inner: unknown) {
+        if (getFirebaseAuthErrorCode(inner) === 'auth/requires-recent-login') {
+          return {
+            ok: false,
+            message: 'Şifre güncellemek için yeniden Google ile giriş yapmanız gerekiyor.',
+          };
+        }
+        throw inner;
+      }
+    }
+    if (code === 'auth/requires-recent-login') {
+      return {
+        ok: false,
+        message: 'Şifre belirlemek için yeniden Google ile giriş yapmanız gerekiyor.',
+      };
+    }
+    if (code === 'auth/weak-password') {
+      return { ok: false, message: 'Şifre en az 6 karakter olmalı.' };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        message:
+          'E-posta/şifre girişi Firebase projesinde kapalı. Firebase Console → Authentication → Sign-in method → Email/Password sağlayıcısını etkinleştirin. Google oturumunuz açık; "Şifre belirlemeden devam et" ile de ilerleyebilirsiniz.',
+      };
+    }
+    throw err;
+  }
 }
 
 export { onAuthStateChanged };
@@ -393,7 +524,7 @@ async function ensureParentUserDocReady(fbUser: FirebaseAuthUser): Promise<strin
   const userRef = doc(db, 'users', uid);
   const snap = await getDoc(userRef);
   if (!snap.exists() || !isCompleteUserProfileDoc(snap.data(), uid)) {
-    if (fbUser.emailVerified) {
+    if (isEmailVerifiedFor(fbUser)) {
       const existing = snap.exists() ? snap.data() : {};
       if (snap.exists()) {
         await deleteDoc(userRef).catch(() => {});
@@ -485,7 +616,7 @@ export async function ensureAndSyncUserProfile(
         40
       );
 
-      if (fbUser.emailVerified) {
+      if (isEmailVerifiedFor(fbUser)) {
         const createOrMigratePayload = {
           uid,
           displayName: resolvedName,
@@ -545,7 +676,7 @@ export async function ensureAndSyncUserProfile(
 export async function updateUserProfileInFirestore(
   user: LuxoUser
 ): Promise<void> {
-  if (user.isGuest || !auth.currentUser || !auth.currentUser.emailVerified) {
+  if (user.isGuest || !auth.currentUser || !isCurrentUserEmailVerified()) {
     return;
   }
   const uid = sanitizeSafeId(auth.currentUser.uid);
@@ -679,7 +810,7 @@ function buildCompactChatFields(chat: ChatThread, uid: string, chatId: string) {
 }
 
 export async function saveChatToFirestore(chat: ChatThread): Promise<boolean> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return false;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const chatId = sanitizeSafeId(chat.id);
   const path = `users/${uid}/chats/${chatId}`;
@@ -734,7 +865,7 @@ export async function saveChatToFirestore(chat: ChatThread): Promise<boolean> {
 export async function batchSyncUserChatsToFirestore(
   chats: ChatThread[]
 ): Promise<number> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified || chats.length === 0) {
+  if (!auth.currentUser || !isCurrentUserEmailVerified() || chats.length === 0) {
     return 0;
   }
   const uid = await ensureParentUserDocReady(auth.currentUser);
@@ -776,7 +907,7 @@ export async function batchSyncUserChatsToFirestore(
 }
 
 export async function removeChatFromFirestore(chatIdRaw: string): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const chatId = sanitizeSafeId(chatIdRaw);
   const path = `users/${uid}/chats/${chatId}`;
@@ -793,7 +924,7 @@ export async function removeChatFromFirestore(chatIdRaw: string): Promise<void> 
 export async function batchDeleteUserChatsInFirestore(
   chatIds?: string[]
 ): Promise<number> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return 0;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return 0;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const basePath = `users/${uid}/chats`;
 
@@ -958,6 +1089,108 @@ export async function loginWithEmailPassword(
   return cred.user;
 }
 
+export interface SendEmailCodeResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  delivery?: 'gmail' | 'resend';
+  expiresInSec?: number;
+  resendAfterSec?: number;
+}
+
+const CODE_VERIFIED_KEY = 'theo_code_verified_emails_v1';
+
+/** 6 haneli kodla doğrulanmış e-postaları (bu cihazda) okur. */
+export function isEmailCodeVerified(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  try {
+    const raw = localStorage.getItem(CODE_VERIFIED_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(list) && list.includes(clean);
+  } catch {
+    return false;
+  }
+}
+
+/** E-postayı kodla doğrulanmış olarak işaretler. */
+export function markEmailCodeVerified(email: string): void {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return;
+  try {
+    const raw = localStorage.getItem(CODE_VERIFIED_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    const arr = Array.isArray(list) ? (list as string[]) : [];
+    if (!arr.includes(clean)) {
+      arr.push(clean);
+      localStorage.setItem(CODE_VERIFIED_KEY, JSON.stringify(arr.slice(-20)));
+    }
+  } catch {
+    // depolama kapalıysa yoksay
+  }
+  codeVerifiedEmails.add(clean);
+}
+
+const codeVerifiedEmails = new Set<string>();
+
+function isEmailVerifiedFor(fbUser: { email?: string | null; emailVerified?: boolean }): boolean {
+  if (fbUser.emailVerified) return true;
+  const clean = (fbUser.email || '').trim().toLowerCase();
+  return Boolean(clean && (codeVerifiedEmails.has(clean) || isEmailCodeVerified(clean)));
+}
+
+/** Oturumdaki kullanıcının e-postası doğrulanmış mı (Firebase bağlantısı ya da 6 haneli kod)? */
+export function isCurrentUserEmailVerified(): boolean {
+  const cur = auth.currentUser;
+  if (!cur) return false;
+  return isEmailVerifiedFor({ email: cur.email, emailVerified: cur.emailVerified });
+}
+
+/** Worker üzerinden 6 haneli e-posta doğrulama kodu ister. */
+export async function sendEmailCode(email: string, gmailAccessToken?: string): Promise<SendEmailCodeResult> {
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (gmailAccessToken) headers.Authorization = `Bearer ${gmailAccessToken}`;
+    const res = await fetch('/api/auth/send-code', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email }),
+    });
+    const data = (await res.json().catch(() => null)) as SendEmailCodeResult | null;
+    if (data) return data;
+    return { ok: false, code: 'HTTP_' + res.status, error: 'Kod gönderilemedi.' };
+  } catch {
+    return { ok: false, code: 'NETWORK', error: 'Sunucuya ulaşılamadı. Bağlantını kontrol et.' };
+  }
+}
+
+/** Worker'a gönderilen 6 haneli kodu doğrular. */
+export async function verifyEmailCode(
+  email: string,
+  code: string,
+): Promise<{ ok: boolean; verified?: boolean; error?: string; code?: string }> {
+  try {
+    const res = await fetch('/api/auth/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, code }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok: boolean;
+      verified?: boolean;
+      error?: string;
+      code?: string;
+    } | null;
+    if (data?.ok && data.verified) {
+      markEmailCodeVerified(email);
+      if (auth.currentUser) await auth.currentUser.reload().catch(() => {});
+    }
+    return data || { ok: false, error: 'Kod doğrulanamadı.' };
+  } catch {
+    return { ok: false, error: 'Sunucuya ulaşılamadı. Bağlantını kontrol et.' };
+  }
+}
+
 export async function requestPasswordReset(email: string): Promise<void> {
   const cleanEmail = email.trim();
   await sendPasswordResetEmail(auth, cleanEmail);
@@ -972,7 +1205,7 @@ export async function resendVerificationEmail(): Promise<boolean> {
 export async function refreshCurrentUserVerification(): Promise<boolean> {
   if (!auth.currentUser) return false;
   await auth.currentUser.reload();
-  return Boolean(auth.currentUser.emailVerified);
+  return isCurrentUserEmailVerified();
 }
 
 export async function submitFeedbackToFirestore(
@@ -987,7 +1220,7 @@ export async function submitFeedbackToFirestore(
     rating?: number;
   }
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const feedbackId = `fb_${Date.now()}`;
   const path = `feedback/${feedbackId}`;
@@ -1031,7 +1264,7 @@ export async function syncPublicSocialProfileToFirestore(input: {
   avatarUrl: string;
   interests: string[];
 }): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = sanitizeSafeId(auth.currentUser.uid);
   const path = `publicProfiles/${uid}`;
   const profileRef = doc(db, 'publicProfiles', uid);
@@ -1077,7 +1310,7 @@ export async function syncUserFavoriteToFirestore(
   targetIdRaw: string,
   favorited: boolean
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const targetId = sanitizeSafeId(targetIdRaw);
   const favoriteId = sanitizeSafeId(`${targetType}_${targetId}`);
@@ -1106,7 +1339,7 @@ export async function syncSocialConnectionToFirestore(
   peerIdRaw: string,
   relationType: 'following' | 'friend' | 'both' | 'none'
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const peerId = sanitizeSafeId(peerIdRaw);
   if (peerId === uid) return;
@@ -1221,7 +1454,7 @@ export async function syncPrivateRoomToFirestore(room: {
   roomType: 'direct' | 'private-room';
   memberUids: string[];
 }): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = sanitizeSafeId(auth.currentUser.uid);
   const roomId = sanitizeSafeId(room.id);
   const path = `privateRooms/${roomId}`;
@@ -1263,7 +1496,7 @@ export async function createPrivateRoomWithWelcomeBatch(input: {
     content: string;
   };
 }): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = sanitizeSafeId(auth.currentUser.uid);
   const roomId = sanitizeSafeId(input.room.id);
   const roomPath = `privateRooms/${roomId}`;
@@ -1309,7 +1542,7 @@ export async function syncRoomMessageToFirestore(input: {
   content: string;
   visibleToUids: string[];
 }): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = sanitizeSafeId(auth.currentUser.uid);
   const roomId = sanitizeSafeId(input.roomId);
   const messageId = sanitizeSafeId(input.messageId);
@@ -1388,7 +1621,7 @@ export async function syncLangdockItemToFirestore(input: {
   content: string;
   isEnabled: boolean;
 }): Promise<boolean> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return false;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const itemId = sanitizeSafeId(input.id);
   const path = `users/${uid}/workspaceItems/${itemId}`;
@@ -1459,7 +1692,7 @@ export async function batchSyncWorkspaceItemsToFirestore(
     isEnabled: boolean;
   }>
 ): Promise<number> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified || items.length === 0) {
+  if (!auth.currentUser || !isCurrentUserEmailVerified() || items.length === 0) {
     return 0;
   }
   const uid = await ensureParentUserDocReady(auth.currentUser);
@@ -1515,7 +1748,7 @@ export async function batchSyncWorkspaceItemsToFirestore(
 export async function deleteLangdockItemFromFirestore(
   itemIdRaw: string
 ): Promise<void> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const itemId = sanitizeSafeId(itemIdRaw);
   const path = `users/${uid}/workspaceItems/${itemId}`;
@@ -1583,7 +1816,7 @@ export async function syncProjectV2ToFirestore(input: {
   systemPrompt: string;
   color: string;
 }): Promise<boolean> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return false;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const projectId = sanitizeSafeId(input.id);
   const path = `users/${uid}/projects/${projectId}`;
@@ -1758,7 +1991,7 @@ export async function syncArenaHistoryToFirestore(input: {
   winnerModelId?: string;
   summaryText: string;
 }): Promise<boolean> {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
+  if (!auth.currentUser || !isCurrentUserEmailVerified()) return false;
   const uid = await ensureParentUserDocReady(auth.currentUser);
   const arenaId = sanitizeSafeId(input.id);
   const path = `users/${uid}/arenaHistory/${arenaId}`;

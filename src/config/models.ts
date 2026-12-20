@@ -1,4 +1,18 @@
-export type ProviderType = 'openrouter' | 'unorouter' | 'gemini';
+export type ProviderType =
+  | 'openrouter'
+  | 'unorouter'
+  | 'gemini'
+  | 'requesty'
+  | 'kilo'
+  | 'vercel-gateway'
+  | 'aimlapi'
+  | 'electronhub'
+  | 'routeway'
+  | 'bazaarlink'
+  | 'opencode-zen'
+  | 'chutes'
+  | 'tokenrouter'
+  | 'openllm';
 
 export interface ModelDefinition {
   id: string;
@@ -28,7 +42,7 @@ export const DEFAULT_SYSTEM_INSTRUCTION =
 export const UNOROUTER_BASE_URL = (
   (typeof globalThis !== 'undefined' &&
     (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.UNOROUTER_BASE_URL) ||
-  'https://api.unorouter.ai/v1'
+  'https://api.unorouter.com/v1'
 ).replace(/\/+$/, '');
 
 export const PROVIDER_CONFIGS: Record<ProviderType, ProviderEndpointConfig> = {
@@ -52,6 +66,83 @@ export const PROVIDER_CONFIGS: Record<ProviderType, ProviderEndpointConfig> = {
     baseUrl: UNOROUTER_BASE_URL,
     secretEnvName: 'UNOROUTER_API_KEY',
     modelsEndpoint: `${UNOROUTER_BASE_URL}/models`,
+  },
+  requesty: {
+    id: 'requesty',
+    name: 'Requesty Router',
+    baseUrl: 'https://router.requesty.ai/v1',
+    secretEnvName: 'REQUESTY_API_KEY',
+    modelsEndpoint: 'https://router.requesty.ai/v1/models',
+  },
+  kilo: {
+    id: 'kilo',
+    name: 'Kilo Gateway',
+    baseUrl: 'https://ai-gateway.kilo.ai/api/v1',
+    secretEnvName: 'KILO_API_KEY',
+    modelsEndpoint: 'https://ai-gateway.kilo.ai/api/v1/models',
+  },
+  'vercel-gateway': {
+    id: 'vercel-gateway',
+    name: 'Vercel AI Gateway',
+    baseUrl: 'https://ai-gateway.vercel.sh/v1',
+    secretEnvName: 'VERCEL_AI_GATEWAY_API_KEY',
+    modelsEndpoint: 'https://ai-gateway.vercel.sh/v1/models',
+  },
+  aimlapi: {
+    id: 'aimlapi',
+    name: 'AI/ML API',
+    baseUrl: 'https://api.aimlapi.com/v1',
+    secretEnvName: 'AIMLAPI_KEY',
+    modelsEndpoint: 'https://api.aimlapi.com/v1/models',
+  },
+  electronhub: {
+    id: 'electronhub',
+    name: 'ElectronHub',
+    baseUrl: 'https://api.electronhub.ai/v1',
+    secretEnvName: 'ELECTRONHUB_API_KEY',
+    modelsEndpoint: 'https://api.electronhub.ai/v1/models',
+  },
+  routeway: {
+    id: 'routeway',
+    name: 'Routeway',
+    baseUrl: 'https://api.routeway.ai/v1',
+    secretEnvName: 'ROUTEWAY_API_KEY',
+    modelsEndpoint: 'https://api.routeway.ai/v1/models',
+  },
+  bazaarlink: {
+    id: 'bazaarlink',
+    name: 'BazaarLink',
+    baseUrl: 'https://api.bazaarlink.ai/v1',
+    secretEnvName: 'BAZAARLINK_API_KEY',
+    modelsEndpoint: 'https://api.bazaarlink.ai/v1/models',
+  },
+  'opencode-zen': {
+    id: 'opencode-zen',
+    name: 'OpenCode Zen',
+    baseUrl: 'https://opencode.ai/zen/v1',
+    secretEnvName: 'OPENCODE_ZEN_API_KEY',
+    modelsEndpoint: 'https://opencode.ai/zen/v1/models',
+  },
+  chutes: {
+    id: 'chutes',
+    name: 'Chutes',
+    baseUrl: 'https://llm.chutes.ai/v1',
+    secretEnvName: 'CHUTES_API_KEY',
+    modelsEndpoint: 'https://llm.chutes.ai/v1/models',
+  },
+  tokenrouter: {
+    id: 'tokenrouter',
+    name: 'TokenRouter',
+    baseUrl: 'https://api.tokenrouter.com/v1',
+    secretEnvName: 'TOKENROUTER_API_KEY',
+    modelsEndpoint: 'https://api.tokenrouter.com/v1/models',
+  },
+  openllm: {
+    id: 'openllm',
+    name: 'OpenLLM',
+    baseUrl: 'https://www.openllm.sh/v1',
+    secretEnvName: 'OPENLLM_API_KEY',
+    modelsEndpoint: 'https://www.openllm.sh/v1/models',
   },
 };
 

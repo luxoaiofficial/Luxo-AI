@@ -186,6 +186,7 @@ import {
   runLiveModelDiscovery,
   setPlatformModelEnabled,
   syncAndVerifyUnoRouterModels,
+  syncConfiguredRouterModels,
   syncFreeLlmModels,
   upsertCustomModel,
   upsertCustomProvider,
@@ -1463,6 +1464,11 @@ async function startServer() {
       ...result,
       models: freeLlmModels,
     });
+  });
+
+  app.post('/api/routers/sync', async (_req, res) => {
+    const results = await syncConfiguredRouterModels();
+    return res.status(200).json({ ok: true, results });
   });
 
   app.get('/api/unorouter/status', (_req, res) => {
