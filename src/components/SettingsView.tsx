@@ -80,6 +80,12 @@ import {
   PROJECT_GITHUB_PIPELINE,
 } from '../utils/githubInfo';
 import { LuxoLogo, ModelBrandAvatar } from './LuxoLogo';
+import { APP_LANGUAGES, t } from '../i18n';
+import {
+  composeSystemPrompt,
+  SYSTEM_PROMPT_TEMPLATES,
+  type SystemPromptTemplate,
+} from '../utils/systemPrompt';
 
 interface SettingsViewProps {
   onBack: () => void;
@@ -453,6 +459,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     showToast('Kişiselleştirme ayarları kaydedildi.');
   };
 
+  const applyPromptTemplate = (tpl: SystemPromptTemplate) => {
+    const text = user.language === 'en' ? tpl.textEn : tpl.text;
+    setCustomInstructions((prev) => {
+      const base = prev.trim();
+      if (base.includes(text)) return prev;
+      const next = base ? `${base}\n${text}` : text;
+      return next.slice(0, 1500);
+    });
+  };
+
+  const effectivePromptPreview = composeSystemPrompt({
+    customInstructions,
+    customTone: tone,
+    customWarmth: warmth,
+    customEnthusiasm: enthusiasm,
+    customFormatting: formatting,
+    customEmoji: emojiLevel,
+    responseConciseness: user.responseConciseness,
+    codeStrictness: user.codeStrictness,
+    autoVerifyOutputs: user.autoVerifyOutputs,
+    workspaceType: workspaceName,
+    language: user.language === 'en' ? 'en' : 'tr',
+  });
+
   const resolvedIsDark =
     user.theme === 'dark' ||
     (user.theme === 'system' &&
@@ -581,9 +611,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     showToast('Tüm tercihler önerilen varsayılanlara sıfırlandı.');
   };
 
-  const matchesSearch = (label: string) =>
-    !searchFilter.trim() ||
-    label.toLowerCase().includes(searchFilter.toLowerCase());
+  // Türkçe karakter ve büyük/küçük harf duyarsız arama: "guvenlik" → "Güvenlik"
+  const normalizeTr = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/i\u0307/g, 'i')
+      .replace(/ı/g, 'i')
+      .replace(/ş/g, 's')
+      .replace(/ğ/g, 'g')
+      .replace(/ü/g, 'u')
+      .replace(/ö/g, 'o')
+      .replace(/ç/g, 'c');
+
+  const matchesSearch = (label: string) => {
+    const q = normalizeTr(searchFilter.trim());
+    if (!q) return true;
+    return normalizeTr(label).includes(q);
+  };
 
   if (subView === 'customization') {
     return (
@@ -597,7 +641,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <h2 className="text-base font-bold tracking-tight">Kişiselleştirme</h2>
+          <h2 className="text-base font-bold tracking-tight">{t('Kişiselleştirme')}</h2>
           <button
             type="button"
             onClick={handleSaveCustomization}
@@ -629,7 +673,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="w-full flex items-center justify-between p-4 hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition cursor-pointer text-left"
               >
                 <span className="text-sm font-medium text-neutral-900 dark:text-neutral-100">
-                  {row.label}
+                  {t(row.label)}
                 </span>
                 <div className="flex items-center gap-1.5 text-neutral-500 dark:text-neutral-400 text-sm">
                   <span>{row.value}</span>
@@ -639,23 +683,95 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             ))}
           </div>
 
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium text-neutral-500 dark:text-neutral-400 px-1">
-              Özel talimatlar
-            </h3>
-            <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs">
-              <textarea
-                rows={6}
-                maxLength={1500}
-                value={customInstructions}
-                onChange={(e) => setCustomInstructions(e.target.value)}
-                placeholder="Theo AI yanıt verirken nelere dikkat etsin? (isteğe bağlı)"
-                className="w-full bg-transparent text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 outline-none resize-none leading-relaxed"
-              />
-              <div className="flex justify-end text-[11px] text-neutral-400 pt-2 border-t border-neutral-100 dark:border-neutral-800 tabular-nums">
-                {customInstructions.length}/1500
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-sm font-medium text-neutral-500 dark:text-neutral-400">
+                {t('Sistem talimatları')}
+              </h3>
+              {customInstructions.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="settings-clear-instructions-btn"
+                  onClick={() => setCustomInstructions('')}
+                  className="text-xs font-medium text-neutral-500 hover:text-rose-500 transition cursor-pointer"
+                >
+                  {t('Temizle')}
+                </button>
+              )}
+            </div>
+
+            {/* Hazır talimat şablonları */}
+            <div className="space-y-1.5" data-testid="settings-instruction-templates">
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500 px-1">
+                {user.language === 'en'
+                  ? 'Start from a template — tap to add to your instructions.'
+                  : 'Hazır bir şablonla başla — talimatlarına eklemek için dokun.'}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {SYSTEM_PROMPT_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`settings-instruction-template-${tpl.id}`}
+                    onClick={() => applyPromptTemplate(tpl)}
+                    title={user.language === 'en' ? tpl.descriptionEn : tpl.description}
+                    className="px-3 py-1.5 rounded-full bg-white dark:bg-[#232220] border border-neutral-200/90 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:border-blue-400/70 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                  >
+                    + {user.language === 'en' ? tpl.titleEn : tpl.title}
+                  </button>
+                ))}
               </div>
             </div>
+
+            <div className="bg-white dark:bg-[#232220] rounded-3xl border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs">
+              <textarea
+                rows={8}
+                maxLength={1500}
+                value={customInstructions}
+                data-testid="settings-custom-instructions-input"
+                onChange={(e) => setCustomInstructions(e.target.value)}
+                placeholder={
+                  user.language === 'en'
+                    ? 'What should Theo AI keep in mind when answering? (e.g. reply briefly, use Markdown tables, address me informally)'
+                    : 'Theo AI yanıt verirken nelere dikkat etsin? (örn. kısa yanıtla, Markdown tablo kullan, bana samimi hitap et)'
+                }
+                className="w-full bg-transparent text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 dark:placeholder:text-neutral-500 outline-none resize-none leading-relaxed"
+              />
+              <div className="flex items-center justify-between pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                <span className="text-[11px] text-neutral-400">
+                  {user.language === 'en'
+                    ? 'Applied to every new message.'
+                    : 'Her yeni mesajda otomatik uygulanır.'}
+                </span>
+                <span
+                  className={`text-[11px] tabular-nums ${
+                    customInstructions.length > 1400
+                      ? 'text-amber-500'
+                      : 'text-neutral-400'
+                  }`}
+                >
+                  {customInstructions.length}/1500
+                </span>
+              </div>
+            </div>
+
+            {/* Etkin sistem istemi önizlemesi: katmanların birleşimi */}
+            <details
+              data-testid="settings-system-prompt-preview"
+              className="bg-white dark:bg-[#232220] rounded-2xl border border-neutral-200/80 dark:border-neutral-800 px-4 py-3 shadow-xs group"
+            >
+              <summary className="text-xs font-medium text-neutral-500 dark:text-neutral-400 cursor-pointer list-none flex items-center justify-between">
+                <span>
+                  {user.language === 'en'
+                    ? 'Preview effective system prompt'
+                    : 'Etkin sistem istemini önizle'}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 transition group-open:rotate-180" />
+              </summary>
+              <pre className="mt-2.5 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-neutral-500 dark:text-neutral-400 font-mono max-h-56 overflow-y-auto select-text">
+                {effectivePromptPreview}
+              </pre>
+            </details>
           </div>
 
           <button
@@ -665,7 +781,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="w-full py-3.5 px-5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md transition active:scale-99 cursor-pointer flex items-center justify-center gap-2"
           >
             <Check className="w-4 h-4" />
-            <span>Kişiselleştirme Ayarlarını Kaydet</span>
+            <span>
+              {user.language === 'en'
+                ? 'Save personalization settings'
+                : 'Kişiselleştirme Ayarlarını Kaydet'}
+            </span>
           </button>
         </div>
 
@@ -2481,8 +2601,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="text"
             value={searchFilter}
             onChange={(e) => setSearchFilter(e.target.value)}
-            placeholder="Ayar ara (Gmail, Tema, GitHub, AI Model...)"
-            aria-label="Ayar ara"
+            placeholder={t('Ayar ara (Gmail, Tema, GitHub, AI Model...)')}
+            aria-label={t('Ayar ara')}
             data-testid="settings-search-input"
             className="flex-1 bg-transparent text-sm text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-hidden"
           />
@@ -2812,7 +2932,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <div className="flex items-center gap-3.5">
                   <Smile className="w-5 h-5 text-neutral-700 dark:text-neutral-300" />
-                  <span className="text-sm font-medium">Kişiselleştirme</span>
+                  <span className="text-sm font-medium">{t('Kişiselleştirme')}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs text-neutral-400">{tone}</span>
@@ -2863,7 +2983,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div>
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
-            Hesap
+            {t('Hesap')}
           </h3>
           <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {(matchesSearch('Gmail') ||
@@ -3007,9 +3127,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        {/* Dil seçimi: arayüz + varsayılan yanıt dili */}
+        {(matchesSearch('Dil') ||
+          matchesSearch('Language') ||
+          matchesSearch('Türkçe') ||
+          matchesSearch('English')) && (
+          <div>
+            <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
+              {t('Dil ve bölge')}
+            </h3>
+            <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 p-4 shadow-xs">
+              <div className="flex items-center gap-3.5 mb-3">
+                <Globe className="w-5 h-5 text-neutral-700 dark:text-neutral-300 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-sm font-medium block">{t('Dil')}</span>
+                  <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                    {user.language === 'en'
+                      ? 'Interface language and default reply language'
+                      : 'Arayüz dili ve varsayılan yanıt dili'}
+                  </span>
+                </div>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Dil seçimi"
+                className="grid grid-cols-2 gap-2"
+              >
+                {APP_LANGUAGES.map((lang) => {
+                  const active =
+                    (user.language === 'en' ? 'en' : 'tr') === lang.id;
+                  return (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`settings-language-${lang.id}-btn`}
+                      onClick={() => {
+                        if (active) return;
+                        onUpdateUser({ language: lang.id });
+                        showToast(
+                          lang.id === 'en'
+                            ? 'Language set to English.'
+                            : 'Arayüz dili Türkçe olarak ayarlandı.',
+                        );
+                      }}
+                      className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl border text-sm font-medium transition cursor-pointer text-left ${
+                        active
+                          ? 'border-blue-500 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                          : 'border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/60'
+                      }`}
+                    >
+                      <span className="flex flex-col min-w-0">
+                        <span className="truncate">{lang.nativeLabel}</span>
+                        <span className="text-[10px] font-normal text-neutral-400 truncate">
+                          {lang.id === 'en' ? 'English' : 'Turkish'}
+                        </span>
+                      </span>
+                      {active && (
+                        <Check className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
         <div>
           <h3 className="text-xs font-semibold text-neutral-500 px-2 mb-2">
-            Uygulama
+            {t('Uygulama')}
           </h3>
           <div className="bg-white dark:bg-[#232220] rounded-3xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 divide-y divide-neutral-100 dark:divide-neutral-800/80 shadow-xs">
             {(matchesSearch('Diğer Modeller') ||

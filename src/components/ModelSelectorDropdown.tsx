@@ -31,6 +31,7 @@ import {
 } from '../utils/tokenLimitsEngine';
 import { ALL_MODELS_CONFIG, isModelFreeTier } from '../config/models';
 import { ModelBrandAvatar } from './LuxoLogo';
+import { t } from '../i18n';
 
 export interface ModelTestOutcome {
   ok: boolean;
@@ -55,6 +56,7 @@ interface ModelSelectorDropdownProps {
   zeroCostEnabled?: boolean;
   favoriteModelIds?: string[];
   recentModelIds?: string[];
+  onToggleFavoriteModel?: (modelId: string) => void;
   onOpenUpgradeModal?: () => void;
   onOpenExtendedCatalog?: () => void;
   onOpenProviderSettings?: () => void;
@@ -167,6 +169,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
   catalogModels,
   favoriteModelIds = [],
   recentModelIds = [],
+  onToggleFavoriteModel,
   onOpenUpgradeModal,
   onOpenExtendedCatalog,
   onOpenProviderSettings,
@@ -189,12 +192,15 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
   >({});
   const [validatingAll, setValidatingAll] = useState(false);
   const [validationBanner, setValidationBanner] = useState<string | null>(null);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [upstreamStatusMap, setUpstreamStatusMap] = useState<
     Record<string, { existsUpstream: boolean; note?: string }>
   >({});
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const isProviderConfigured = (providerId: string): boolean => {
     const p = providerId.toLowerCase();
@@ -303,13 +309,31 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
 
   const quickPickIds = useMemo(() => {
     const plusUnlocked = Boolean(user?.isUnlockedDev);
-    return allModelIds
-      .filter((id) => {
-        const m = modelMap[id];
-        return m && (m.tier === 'free' || (showExtendedCatalog && plusUnlocked));
-      })
-      .slice(0, 4);
-  }, [allModelIds, modelMap, showExtendedCatalog, user?.isUnlockedDev]);
+    const eligible = allModelIds.filter((id) => {
+      const m = modelMap[id];
+      return m && (m.tier === 'free' || (showExtendedCatalog && plusUnlocked));
+    });
+    // Hızlı seçim: favoriler → son kullanılanlar → diğer uygun modeller (en fazla 5)
+    const ordered: string[] = [];
+    for (const id of [
+      ...favoriteModelIds,
+      ...recentModelIds,
+      ...eligible,
+    ]) {
+      if (ordered.length >= 5) break;
+      if (eligible.includes(id as LuxoModelId) && !ordered.includes(id)) {
+        ordered.push(id);
+      }
+    }
+    return ordered as LuxoModelId[];
+  }, [
+    allModelIds,
+    modelMap,
+    showExtendedCatalog,
+    user?.isUnlockedDev,
+    favoriteModelIds,
+    recentModelIds,
+  ]);
 
   const activeModels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -333,6 +357,9 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
       }
 
       if (categoryFilter !== 'Tümü' && m.category !== categoryFilter) {
+        continue;
+      }
+      if (favoritesOnly && !favoriteModelIds.includes(m.id)) {
         continue;
       }
       const providerLabel = PROVIDER_META[m.provider]?.label || m.provider || '';
@@ -377,14 +404,44 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
   }, [
     allModelIds,
     categoryFilter,
+    favoritesOnly,
     favoriteModelIds,
     modelMap,
     recentModelIds,
     searchQuery,
     providerEnvMap,
     providerStatus,
+    showExtendedCatalog,
     user?.isUnlockedDev,
   ]);
+
+  const highlightedEntry =
+    activeModels[
+      Math.min(highlightedIndex, Math.max(0, activeModels.length - 1))
+    ];
+
+  useEffect(() => {
+    if (!isOpen) return;
+    // Açılışta imleç o an seçili modelin üzerinde başlasın
+    const idx = activeModels.findIndex(
+      (entry) => entry.model.id === effectiveActiveId
+    );
+    setHighlightedIndex(idx >= 0 ? idx : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setHighlightedIndex(0);
+  }, [searchQuery, categoryFilter]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = listRef.current?.querySelector(
+      '[data-highlighted="true"]'
+    ) as HTMLElement | null;
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [highlightedIndex, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -507,7 +564,8 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
     model: LuxoModelConfig,
     statusLabel: string,
     configured: boolean,
-    paidLocked: boolean
+    paidLocked: boolean,
+    index: number
   ) => {
     const isSelected = effectiveActiveId === model.id;
     const isFav = favoriteModelIds.includes(model.id);
@@ -516,21 +574,30 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
     const testState = testResults[model.id];
     const upstreamCheck = upstreamStatusMap[model.id];
     const isPaidTier = model.tier !== 'free';
+    const isHighlighted =
+      highlightedEntry?.model.id === model.id && !isSelected;
 
     return (
       <div
         key={model.id}
+        data-highlighted={isHighlighted ? 'true' : undefined}
+        onMouseEnter={() => setHighlightedIndex(index)}
         className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition ${
           isSelected
             ? 'bg-stone-100 dark:bg-[#2c2b28] border border-stone-300 dark:border-[#494640]'
-            : paidLocked
-              ? 'opacity-85 hover:bg-amber-50/70 dark:hover:bg-[#2c2923] border border-transparent'
-              : 'hover:bg-stone-100 dark:hover:bg-[#2c2b28] border border-transparent'
+            : isHighlighted
+              ? paidLocked
+                ? 'bg-amber-50/70 dark:bg-[#2c2923] border border-stone-300/70 dark:border-[#494640]/70'
+                : 'bg-stone-100 dark:bg-[#2c2b28] border border-stone-300/70 dark:border-[#494640]/70'
+              : paidLocked
+                ? 'opacity-85 hover:bg-amber-50/70 dark:hover:bg-[#2c2923] border border-transparent'
+                : 'hover:bg-stone-100 dark:hover:bg-[#2c2b28] border border-transparent'
         }`}
       >
         <button
           type="button"
           role="option"
+          id={`${testIdPrefix}-opt-${model.id}`}
           aria-selected={isSelected}
           data-testid={`${testIdPrefix}-option-${model.id}`}
           onClick={() => handleChoose(model.id, paidLocked)}
@@ -552,11 +619,11 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               {isPaidTier ? (
                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9px] font-bold shrink-0">
                   {paidLocked && <Lock className="w-2.5 h-2.5" />}
-                  <span>{paidLocked ? 'Ücretli' : 'Plus'}</span>
+                  <span>{paidLocked ? t('Ücretli') : t('Plus')}</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold shrink-0">
-                  Ücretsiz
+                  {t('Ücretsiz')}
                 </span>
               )}
               {isFav && (
@@ -593,7 +660,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                       : 'text-amber-600 dark:text-amber-400'
                 }
               >
-                {statusLabel}
+                {t(statusLabel)}
               </span>
               <span>·</span>
               <span>{formatTokenCount(limits.maxInputTokens)}</span>
@@ -620,11 +687,38 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                     : 'text-stone-400'
                 }`}
               >
-                {upstreamCheck.note || (upstreamCheck.existsUpstream ? 'Upstream doğrulandı' : 'Doğrulanamadı')}
+                {upstreamCheck.note || (upstreamCheck.existsUpstream ? t('Upstream doğrulandı') : t('Doğrulanamadı'))}
               </div>
             )}
           </div>
         </button>
+
+        {onToggleFavoriteModel && (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-fav-${model.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavoriteModel(model.id);
+            }}
+            aria-label={
+              isFav
+                ? `${model.name} modelini favorilerden çıkar`
+                : `${model.name} modelini favorilere ekle`
+            }
+            aria-pressed={isFav}
+            title={isFav ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+            className="shrink-0 w-7 h-7 rounded-lg border border-stone-200 dark:border-[#3c3a35] bg-white dark:bg-[#21201d] hover:bg-stone-50 dark:hover:bg-[#32302c] flex items-center justify-center cursor-pointer"
+          >
+            <Star
+              className={`w-3.5 h-3.5 ${
+                isFav
+                  ? 'text-amber-400 fill-amber-400'
+                  : 'text-stone-400 dark:text-[#8c8982]'
+              }`}
+            />
+          </button>
+        )}
 
         {onTestModel && (
           <button
@@ -641,7 +735,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
             ) : (
               <Activity className="w-3 h-3 text-emerald-500" />
             )}
-            <span className="hidden sm:inline">Bağlantıyı test et</span>
+            <span className="hidden sm:inline">{t('Bağlantıyı test et')}</span>
             <span className="sm:hidden">Test</span>
           </button>
         )}
@@ -704,9 +798,12 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
             <div className="p-3 border-b border-stone-100 dark:border-[#34322e] space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-stone-900 dark:text-[#f3f2ee] tabular-nums flex items-center gap-1.5">
-                  <span>Modeller</span>
+                  <span>{t('Modeller')}</span>
                   <span className="text-stone-400 dark:text-[#9e9b94] font-normal">
-                    ({activeModels.length} model)
+                    ({searchQuery.trim() || favoritesOnly || categoryFilter !== 'Tümü'
+                      ? `${activeModels.length}/${selectableModelIds.length}`
+                      : activeModels.length}{' '}
+                    model)
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -721,7 +818,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                       {validatingAll && (
                         <Loader2 className="w-3 h-3 animate-spin" />
                       )}
-                      <span>Doğrula</span>
+                      <span>{t('Doğrula')}</span>
                     </button>
                   )}
                   <button
@@ -749,15 +846,43 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                   data-testid={`${testIdPrefix}-search`}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Gemini, OpenRouter, UnoRouter ara..."
-                  aria-label="Model listesinde ara"
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setHighlightedIndex((i) =>
+                        Math.min(activeModels.length - 1, i + 1)
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setHighlightedIndex((i) => Math.max(0, i - 1));
+                    } else if (e.key === 'Home') {
+                      e.preventDefault();
+                      setHighlightedIndex(0);
+                    } else if (e.key === 'End') {
+                      e.preventDefault();
+                      setHighlightedIndex(Math.max(0, activeModels.length - 1));
+                    } else if (e.key === 'Enter') {
+                      const pick = highlightedEntry;
+                      if (pick) {
+                        e.preventDefault();
+                        handleChoose(pick.model.id, pick.paidLocked);
+                      }
+                    }
+                  }}
+                  aria-activedescendant={
+                    highlightedEntry
+                      ? `${testIdPrefix}-opt-${highlightedEntry.model.id}`
+                      : undefined
+                  }
+                  placeholder={t('Gemini, OpenRouter, UnoRouter ara...')}
+                  aria-label={t('Model listesinde ara')}
                   className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-stone-100 dark:bg-[#1b1a18] border border-stone-200 dark:border-[#34322e] text-xs text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-hidden focus:border-stone-400 dark:focus:border-stone-500"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    aria-label="Model aramasını temizle"
+                    aria-label={t('Model aramasını temizle')}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -765,7 +890,35 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                 )}
               </div>
 
-              {!searchQuery && categoryFilter === 'Tümü' && quickPickIds.length > 1 && (
+              {favoriteModelIds.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-favorites-filter-btn`}
+                    onClick={() => setFavoritesOnly((v) => !v)}
+                    aria-pressed={favoritesOnly}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition border ${
+                      favoritesOnly
+                        ? 'bg-amber-400/15 border-amber-400/60 text-amber-700 dark:text-amber-300'
+                        : 'bg-stone-100 dark:bg-[#2c2b28] border-transparent text-stone-600 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-[#383632]'
+                    }`}
+                  >
+                    <Star
+                      className={`w-3 h-3 ${
+                        favoritesOnly
+                          ? 'text-amber-500 fill-amber-500'
+                          : 'text-stone-400'
+                      }`}
+                    />
+                    <span>{t('Sadece favoriler')}</span>
+                    <span className="tabular-nums opacity-70">
+                      {favoriteModelIds.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {!searchQuery && !favoritesOnly && categoryFilter === 'Tümü' && quickPickIds.length > 1 && (
                 <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
                   {quickPickIds.map((fId) => {
                     const fm = modelMap[fId];
@@ -800,9 +953,9 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               {visibleCategories.length > 2 && (
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-[10px] text-stone-500 dark:text-[#9e9b94] truncate">
-                    Gemini: {isProviderConfigured('gemini') ? 'Hazır' : 'Eksik'} ·
-                    OpenRouter: {isProviderConfigured('openrouter') ? 'Hazır' : 'Eksik'} ·
-                    UnoRouter: {isProviderConfigured('unorouter') ? 'Hazır' : 'Eksik'}
+                    Gemini: {isProviderConfigured('gemini') ? t('Hazır') : t('Eksik')} ·
+                    OpenRouter: {isProviderConfigured('openrouter') ? t('Hazır') : t('Eksik')} ·
+                    UnoRouter: {isProviderConfigured('unorouter') ? t('Hazır') : t('Eksik')}
                   </div>
                   <select
                     value={categoryFilter}
@@ -814,7 +967,7 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
                   >
                     {visibleCategories.map((cat) => (
                       <option key={cat} value={cat}>
-                        {cat}
+                        {cat === 'Tümü' ? t('Tümü') : cat}
                       </option>
                     ))}
                   </select>
@@ -822,15 +975,16 @@ export const ModelSelectorDropdown: React.FC<ModelSelectorDropdownProps> = ({
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+            <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
               {activeModels.length > 0 ? (
                 <div data-testid={`${testIdPrefix}-active-group`} className="space-y-1">
-                  {activeModels.map((entry) =>
+                  {activeModels.map((entry, idx) =>
                     renderModelRow(
                       entry.model,
                       entry.statusLabel,
                       entry.configured,
-                      entry.paidLocked
+                      entry.paidLocked,
+                      idx
                     )
                   )}
                 </div>

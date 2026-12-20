@@ -25,6 +25,9 @@ import {
   MessageSquarePlus,
   Mic,
   PanelLeftClose,
+  Pencil,
+  Pin,
+  PinOff,
   Play,
   Plus,
   Search,
@@ -49,6 +52,7 @@ import {
 } from '../types/luxo';
 import { LUXO_MODELS, sanitizeLuxoBrand } from '../utils/luxoLogic';
 import { DEFAULT_WORKING_MODEL_ID } from '../utils/tokenLimitsEngine';
+import { t } from '../i18n';
 import {
   searchSidebarChats,
   type SidebarChatSearchResult,
@@ -66,6 +70,8 @@ interface SidebarDrawerProps {
   onSelectChat: (id: string) => void;
   onNewChat: () => void;
   onDeleteChat: (id: string) => void;
+  onRenameChat?: (id: string, title: string) => void;
+  onTogglePinChat?: (id: string) => void;
   onOpenHome?: () => void;
   onOpenModels?: () => void;
   onOpenArena?: () => void;
@@ -112,7 +118,7 @@ interface SidebarDrawerProps {
   onToggleTheme?: () => void;
 }
 
-type ChronologicalBucketLabel = 'Bugün' | 'Dün' | 'Önceki Günler';
+type ChronologicalBucketLabel = 'Sabitlenenler' | 'Bugün' | 'Dün' | 'Önceki Günler';
 
 function groupChatsChronologically(
   results: SidebarChatSearchResult[]
@@ -161,6 +167,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   onSelectChat,
   onNewChat,
   onDeleteChat,
+  onRenameChat,
+  onTogglePinChat,
   onOpenHome,
   onOpenModels,
   onOpenArena,
@@ -204,6 +212,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [seeMoreOpen, setSeeMoreOpen] = useState(false);
   const [showAllChats, setShowAllChats] = useState(false);
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -231,12 +241,24 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
     () => searchSidebarChats(chats, searchQuery),
     [chats, searchQuery]
   );
-  const visibleResults =
-    isSearching || showAllChats ? searchResults : searchResults.slice(0, 12);
-  const groupedChats = useMemo(
-    () => (isSearching ? [] : groupChatsChronologically(visibleResults)),
-    [isSearching, visibleResults]
-  );
+  const visibleResults = useMemo(() => {
+    if (isSearching || showAllChats) return searchResults;
+    const pinned = searchResults.filter((r) => r.chat.pinned);
+    const rest = searchResults.filter((r) => !r.chat.pinned);
+    return [
+      ...pinned,
+      ...rest.slice(0, Math.max(0, 12 - pinned.length)),
+    ];
+  }, [searchResults, isSearching, showAllChats]);
+  const groupedChats = useMemo(() => {
+    if (isSearching) return [];
+    const pinned = visibleResults.filter((r) => r.chat.pinned);
+    const unpinned = visibleResults.filter((r) => !r.chat.pinned);
+    const buckets = groupChatsChronologically(unpinned);
+    return pinned.length > 0
+      ? [{ label: 'Sabitlenenler' as ChronologicalBucketLabel, items: pinned }, ...buckets]
+      : buckets;
+  }, [isSearching, visibleResults]);
 
   const handleCreateRoutine = (e: React.FormEvent) => {
     e.preventDefault();
@@ -342,7 +364,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[15px] font-normal text-[#1b1a18] dark:text-[#e6e4dc] hover:bg-stone-200/70 dark:hover:bg-[#2d2c28] transition cursor-pointer text-left"
             >
               <MessageSquarePlus className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>Yeni Sohbet</span>
+              <span>{t('Yeni Sohbet')}</span>
             </button>
 
             <button
@@ -363,7 +385,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }`}
             >
               <BarChart2 className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>Model Sıralaması</span>
+              <span>{t('Model Sıralaması')}</span>
             </button>
 
             <button
@@ -377,7 +399,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             >
               <span className="flex items-center gap-3">
                 <Bell className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-                <span>Bildirimler</span>
+                <span>{t('Bildirimler')}</span>
               </span>
               {unreadNotificationCount > 0 && (
                 <span className="w-2 h-2 rounded-full bg-[#3cc746] shrink-0" />
@@ -405,7 +427,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               } text-[#1b1a18] dark:text-[#e6e4dc]`}
             >
               <Search className="w-4.5 h-4.5 text-stone-600 dark:text-[#b0aca4] shrink-0" />
-              <span>Ara</span>
+              <span>{t('Ara')}</span>
             </button>
 
             {searchOpen && (
@@ -418,7 +440,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     data-testid="sidebar-chat-search-input"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Sohbetlerde ara..."
+                    placeholder={t('Sohbetlerde ara...')}
                     aria-label="Geçmiş sohbet ve mesajlarda ara"
                     className="w-full pl-8 pr-7 py-1.5 bg-white dark:bg-[#1b1a18] border border-stone-200 dark:border-[#383631] rounded-xl text-xs text-stone-900 dark:text-[#f3f2ee] placeholder:text-stone-400 focus:outline-hidden focus:border-stone-500"
                   />
@@ -452,7 +474,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               ) : (
                 <ChevronDown className="w-4.5 h-4.5 shrink-0" />
               )}
-              <span>Daha fazla</span>
+              <span>{t('Daha fazla')}</span>
             </button>
           </nav>
         </div>
@@ -468,7 +490,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     {groupedChats.map((bucket) => (
                       <div key={bucket.label} className="space-y-0.5">
                         <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-[#78756e]">
-                          {bucket.label}
+                          {t(bucket.label)}
                         </div>
                         {bucket.items.map(({ chat }) => (
                           <div
@@ -479,32 +501,110 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                                 : 'text-stone-700 dark:text-[#c8c5bd] hover:bg-stone-200/60 dark:hover:bg-[#2b2a27]'
                             }`}
                           >
-                            <button
-                              type="button"
-                              data-testid={`sidebar-chat-item-${chat.id}`}
-                              onClick={() => {
-                                onSelectChat(chat.id);
-                                onClose();
-                              }}
-                              className="flex-1 min-w-0 text-left px-1.5 py-1.5 truncate cursor-pointer"
-                            >
-                              {sanitizeLuxoBrand(chat.title)}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteChat(chat.id)}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer shrink-0"
-                              aria-label={`Sohbeti Sil: ${chat.title}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {renamingChatId === chat.id ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={renameDraft}
+                                maxLength={80}
+                                data-testid={`sidebar-chat-rename-input-${chat.id}`}
+                                aria-label="Sohbet adını düzenle"
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onBlur={() => {
+                                  const trimmed = renameDraft.trim();
+                                  if (trimmed && onRenameChat) {
+                                    onRenameChat(chat.id, trimmed);
+                                  }
+                                  setRenamingChatId(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.currentTarget.blur();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setRenameDraft(chat.title);
+                                    setRenamingChatId(null);
+                                  }
+                                }}
+                                className="flex-1 min-w-0 px-1.5 py-1 rounded-lg bg-white dark:bg-[#1b1a18] border border-stone-300 dark:border-[#494640] text-xs text-stone-900 dark:text-white focus:outline-hidden focus:border-stone-500 dark:focus:border-stone-400"
+                              />
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`sidebar-chat-item-${chat.id}`}
+                                  onClick={() => {
+                                    onSelectChat(chat.id);
+                                    onClose();
+                                  }}
+                                  onDoubleClick={() => {
+                                    if (!onRenameChat) return;
+                                    setRenamingChatId(chat.id);
+                                    setRenameDraft(chat.title);
+                                  }}
+                                  className="flex-1 min-w-0 text-left px-1.5 py-1.5 truncate cursor-pointer"
+                                >
+                                  {sanitizeLuxoBrand(chat.title)}
+                                </button>
+                                {onTogglePinChat && (
+                                  <button
+                                    type="button"
+                                    data-testid={`sidebar-chat-pin-${chat.id}`}
+                                    onClick={() => onTogglePinChat(chat.id)}
+                                    className={`${
+                                      chat.pinned
+                                        ? 'opacity-100 text-amber-500'
+                                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-stone-400 hover:text-stone-900 dark:hover:text-white'
+                                    } p-1 transition cursor-pointer shrink-0`}
+                                    aria-label={
+                                      chat.pinned
+                                        ? `Sabitlemeyi kaldır: ${chat.title}`
+                                        : `Sohbeti sabitle: ${chat.title}`
+                                    }
+                                    aria-pressed={Boolean(chat.pinned)}
+                                    title={chat.pinned ? 'Sabitlemeyi kaldır' : 'Sabitle'}
+                                  >
+                                    {chat.pinned ? (
+                                      <PinOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Pin className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                                {onRenameChat && (
+                                  <button
+                                    type="button"
+                                    data-testid={`sidebar-chat-rename-${chat.id}`}
+                                    onClick={() => {
+                                      setRenamingChatId(chat.id);
+                                      setRenameDraft(chat.title);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-stone-400 hover:text-stone-900 dark:hover:text-white transition cursor-pointer shrink-0"
+                                    aria-label={`Sohbeti Yeniden Adlandır: ${chat.title}`}
+                                    title="Yeniden adlandır"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteChat(chat.id)}
+                                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-stone-400 hover:text-rose-500 transition cursor-pointer shrink-0"
+                                  aria-label={`Sohbeti Sil: ${chat.title}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         ))}
                       </div>
                     ))}
                     {chats.length === 0 && (
                       <p className="text-xs text-stone-400 px-2.5 py-2 text-center">
-                        Henüz sohbet geçmişi yok.
+                        {t('Henüz sohbet geçmişi yok.')}
                       </p>
                     )}
                     {searchResults.length > 12 && !showAllChats && (
@@ -525,8 +625,8 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                         className="w-full text-left px-2.5 py-1.5 text-xs text-stone-500 hover:text-stone-900 dark:text-[#9e9b94] dark:hover:text-white font-medium cursor-pointer disabled:opacity-50"
                       >
                         {isLoadingMoreChats
-                          ? 'Daha fazla yükleniyor...'
-                          : 'Daha fazla sohbet yükle'}
+                          ? t('Daha fazla yükleniyor...')
+                          : t('Daha fazla sohbet yükle')}
                       </button>
                     )}
                   </>
@@ -880,7 +980,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     }`}
                   >
                     <Settings className="w-3.5 h-3.5 shrink-0" />
-                    <span>Ayarlar</span>
+                    <span>{t('Ayarlar')}</span>
                   </button>
                 </div>
               )}
@@ -971,7 +1071,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Kullanım Koşulları
+              {t('Kullanım Koşulları')}
             </button>
             <button
               type="button"
@@ -982,7 +1082,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Gizlilik
+              {t('Gizlilik')}
             </button>
             <button
               type="button"
@@ -993,7 +1093,7 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
               }}
               className="hover:text-stone-900 dark:hover:text-white transition cursor-pointer"
             >
-              Çerezler
+              {t('Çerezler')}
             </button>
           </div>
         </div>

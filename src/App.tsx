@@ -34,6 +34,8 @@ import {
   NotificationsPanel,
 } from './components/SimplePanels';
 import type { ModelTestOutcome } from './components/ModelSelectorDropdown';
+import { applyLanguage, normalizeLanguage } from './i18n';
+import { composeSystemPrompt } from './utils/systemPrompt';
 import { DEFAULT_PROVIDER_STATUS } from './utils/tokenLimitsEngine';
 import {
   ensureAndSyncUserProfile,
@@ -76,13 +78,42 @@ interface CatalogResponse {
 
 type View = AppView | 'notifications' | 'gmail' | 'content';
 
-type UserPrefs = Partial<
-  Pick<LuxoUser, 'name' | 'customInstructions' | 'temperature' | 'maxTokens' | 'theme'>
->;
+// Yerelde kalıcı tutulan tüm kullanıcı tercihleri (dil, kişiselleştirme, AI ayarları...)
+const PREF_FIELDS = [
+  'name',
+  'customInstructions',
+  'customTone',
+  'customWarmth',
+  'customEnthusiasm',
+  'customFormatting',
+  'customEmoji',
+  'workspaceType',
+  'voiceName',
+  'voiceRate',
+  'theme',
+  'language',
+  'fontSize',
+  'codeTheme',
+  'defaultModelId',
+  'reasoningLevel',
+  'showThinkingSteps',
+  'temperature',
+  'maxTokens',
+  'compactLayout',
+  'streamSpeed',
+  'responseConciseness',
+  'codeStrictness',
+  'autoVerifyOutputs',
+] as const;
+
+type UserPrefs = Partial<Pick<LuxoUser, (typeof PREF_FIELDS)[number]>>;
 
 const PREFS_KEY = 'theo_user_prefs_v1';
 const PROJECTS_KEY = 'theo_projects_v1';
 const LIBRARY_KEY = 'theo_library_v1';
+const PINNED_CHATS_KEY = 'theo_pinned_chats_v1';
+const FAVORITE_MODELS_KEY = 'theo_favorite_models_v1';
+const RECENT_MODELS_KEY = 'theo_recent_models_v1';
 const ROUTINES_KEY = 'theo_routines_v1';
 const ASSISTANTS_KEY = 'theo_assistants_v1';
 const KNOWLEDGE_KEY = 'theo_knowledge_v1';
@@ -217,6 +248,18 @@ export default function App() {
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>(() =>
     readJson<LibraryItem[]>(LIBRARY_KEY, []),
   );
+  const [favoriteModelIds, setFavoriteModelIds] = useState<string[]>(() => {
+    const stored = readJson<unknown>(FAVORITE_MODELS_KEY, []);
+    return Array.isArray(stored)
+      ? stored.filter((id): id is string => typeof id === 'string')
+      : [];
+  });
+  const [recentModelIds, setRecentModelIds] = useState<string[]>(() => {
+    const stored = readJson<unknown>(RECENT_MODELS_KEY, []);
+    return Array.isArray(stored)
+      ? stored.filter((id): id is string => typeof id === 'string').slice(0, 8)
+      : [];
+  });
   const [visuals, setVisuals] = useState<GeneratedVisual[]>([]);
   const [routines, setRoutines] = useState<ScheduledRoutine[]>(() =>
     readJson<ScheduledRoutine[]>(ROUTINES_KEY, []),
@@ -281,6 +324,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fbUser, prefs, syncedPrefs, verifyTick]);
 
+  // Aktif arayüz dilini uygula (TR/EN) — alt bileşenler bu render'da çevrilir
+  applyLanguage(user.language);
+
   // Firebase oturumu
   useEffect(() => {
     let cancelled = false;
@@ -330,7 +376,17 @@ export default function App() {
     if (!fbUser) return;
     const unsubscribe = subscribeUserChats(fbUser.uid, (remoteChats) => {
       if (isStreamingRef.current) return;
-      setChats(remoteChats);
+      const pinnedRaw = readJson<unknown>(PINNED_CHATS_KEY, []);
+      const pinnedIds = new Set(
+        Array.isArray(pinnedRaw)
+          ? pinnedRaw.filter((v): v is string => typeof v === 'string')
+          : [],
+      );
+      setChats(
+        remoteChats.map((c) =>
+          pinnedIds.has(c.id) ? { ...c, pinned: true } : c,
+        ),
+      );
     });
     return () => unsubscribe();
   }, [fbUser]);
@@ -386,20 +442,14 @@ export default function App() {
   );
 
   const persistPrefs = useCallback((partial: Partial<LuxoUser>) => {
-    const nextPrefs: UserPrefs = {
-      name: partial.name,
-      customInstructions: partial.customInstructions,
-      temperature: partial.temperature,
-      maxTokens: partial.maxTokens,
-      theme: partial.theme,
-    };
+    const source = partial as Record<string, unknown>;
     setPrefs((prev) => {
-      const next: UserPrefs = { ...prev };
-      (Object.keys(nextPrefs) as (keyof UserPrefs)[]).forEach((k) => {
-        if (nextPrefs[k] !== undefined) (next as Record<string, unknown>)[k] = nextPrefs[k];
-      });
+      const next: Record<string, unknown> = { ...prev };
+      for (const key of PREF_FIELDS) {
+        if (source[key] !== undefined) next[key] = source[key];
+      }
       writeJson(PREFS_KEY, next);
-      return next;
+      return next as UserPrefs;
     });
     if (partial.theme === 'light') setIsDarkTheme(false);
     if (partial.theme === 'dark') setIsDarkTheme(true);
@@ -445,6 +495,21 @@ export default function App() {
 
   const selectModel = useCallback((modelId: LuxoModelId) => {
     setActiveModelId(modelId);
+    setRecentModelIds((prev) => {
+      const next = [modelId, ...prev.filter((id) => id !== modelId)].slice(0, 8);
+      writeJson(RECENT_MODELS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const toggleFavoriteModel = useCallback((modelId: string) => {
+    setFavoriteModelIds((prev) => {
+      const next = prev.includes(modelId)
+        ? prev.filter((id) => id !== modelId)
+        : [...prev, modelId];
+      writeJson(FAVORITE_MODELS_KEY, next);
+      return next;
+    });
   }, []);
 
   const testModel = useCallback(async (modelId: string): Promise<ModelTestOutcome> => {
@@ -559,7 +624,22 @@ export default function App() {
             body: JSON.stringify({
               modelId,
               messages: fullHistory.map((m) => ({ role: m.role, content: m.content })),
-              system: (opts?.system || prefs.customInstructions || '').trim() || undefined,
+              system:
+                composeSystemPrompt({
+                  customInstructions: prefs.customInstructions,
+                  customTone: prefs.customTone,
+                  customWarmth: prefs.customWarmth,
+                  customEnthusiasm: prefs.customEnthusiasm,
+                  customFormatting: prefs.customFormatting,
+                  customEmoji: prefs.customEmoji,
+                  responseConciseness: prefs.responseConciseness,
+                  codeStrictness: prefs.codeStrictness,
+                  autoVerifyOutputs: prefs.autoVerifyOutputs,
+                  workspaceType: prefs.workspaceType,
+                  language: normalizeLanguage(prefs.language),
+                  projectContext: activeProject?.systemPrompt || undefined,
+                  override: opts?.system || undefined,
+                }) || undefined,
               projectContext: activeProject?.systemPrompt || undefined,
               temperature: typeof prefs.temperature === 'number' ? prefs.temperature : undefined,
               maxTokens: typeof prefs.maxTokens === 'number' ? prefs.maxTokens : undefined,
@@ -628,6 +708,28 @@ export default function App() {
     abortRef.current?.abort();
     setIsStreaming(false);
     isStreamingRef.current = false;
+  }, []);
+
+  const renameChat = useCallback(
+    (id: string, title: string) => {
+      const clean = sanitizeLuxoBrand(title).trim().slice(0, 80);
+      if (!clean) return;
+      patchThread(id, (t) => ({ ...t, title: clean, updatedAt: Date.now() }));
+    },
+    [patchThread],
+  );
+
+  const togglePinChat = useCallback((id: string) => {
+    setChats((prev) => {
+      const next = prev.map((c) =>
+        c.id === id ? { ...c, pinned: !c.pinned } : c,
+      );
+      writeJson(
+        PINNED_CHATS_KEY,
+        next.filter((c) => c.pinned).map((c) => c.id),
+      );
+      return next;
+    });
   }, []);
 
   const deleteChat = useCallback(
@@ -1153,6 +1255,9 @@ export default function App() {
         providerStatus={providerStatus}
         providersLoaded={!loading}
         catalogModels={catalogModels}
+        favoriteModelIds={favoriteModelIds}
+        recentModelIds={recentModelIds}
+        onToggleFavoriteModel={toggleFavoriteModel}
         isStreaming={isStreaming}
         onStopGenerating={stopGenerating}
         onTestModel={testModel}
@@ -1178,6 +1283,8 @@ export default function App() {
         }}
         onNewChat={newChatAndClose}
         onDeleteChat={deleteChat}
+        onRenameChat={renameChat}
+        onTogglePinChat={togglePinChat}
         onOpenHome={() => openView('home')}
         onOpenModels={() => openView('models')}
         onOpenArena={() => openView('arena')}

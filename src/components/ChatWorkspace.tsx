@@ -95,6 +95,7 @@ import {
   getModelById,
 } from '../config/models';
 import { MarkdownContent, ModelBrandAvatar, TheoLogo } from './LuxoLogo';
+import { getAppLanguage, t } from '../i18n';
 import {
   ModelSelectorDropdown,
   ModelTestOutcome,
@@ -203,6 +204,7 @@ interface ChatWorkspaceProps {
   zeroCostEnabled?: boolean;
   favoriteModelIds?: string[];
   recentModelIds?: string[];
+  onToggleFavoriteModel?: (modelId: string) => void;
   onStopGenerating?: () => void;
   onEditAndRerunMessage?: (messageId: string, newContent: string) => void;
   knowledgeDocs?: KnowledgeDocSummary[];
@@ -292,6 +294,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   zeroCostEnabled = false,
   favoriteModelIds = [],
   recentModelIds = [],
+  onToggleFavoriteModel,
   onStopGenerating,
   onEditAndRerunMessage,
   knowledgeDocs = [],
@@ -965,6 +968,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 zeroCostEnabled={zeroCostEnabled}
                 favoriteModelIds={favoriteModelIds}
                 recentModelIds={recentModelIds}
+                onToggleFavoriteModel={onToggleFavoriteModel}
                 onOpenUpgradeModal={onOpenUpgradeModal}
                 onOpenExtendedCatalog={onOpenExtendedCatalog}
                 onOpenProviderSettings={onOpenProviderSettings}
@@ -1483,9 +1487,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           >
             <div className="my-auto py-8 sm:py-6 text-center">
               <h1 className="font-serif text-[36px] sm:text-[44px] leading-[1.15] font-normal tracking-tight text-[#1b1a18] dark:text-[#c8c5bd]">
-                Ne yapmak
-                <br />
-                istersiniz?
+                {getAppLanguage() === 'en' ? (
+                  <>
+                    What would you
+                    <br />
+                    like to do?
+                  </>
+                ) : (
+                  <>
+                    Ne yapmak
+                    <br />
+                    istersiniz?
+                  </>
+                )}
               </h1>
             </div>
 
@@ -1623,7 +1637,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                 >
                   <AppWindow className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
-                  <span>Bir web sitesi oluşturun</span>
+                  <span>{t('Bir web sitesi oluşturun')}</span>
                 </button>
 
                 <button
@@ -1639,7 +1653,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                 >
                   <ImageIcon className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
-                  <span>Görüntüler oluştur</span>
+                  <span>{t('Görüntüler oluştur')}</span>
                 </button>
 
                 <button
@@ -1653,7 +1667,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                 >
                   <Search className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
-                  <span>Web&apos;de Ara</span>
+                  <span>{t("Web'de Ara")}</span>
                 </button>
 
                 {showMorePrompts && (
@@ -1671,7 +1685,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                     >
                       <PlaySquare className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
-                      <span>Video oluştur</span>
+                      <span>{t('Video oluştur')}</span>
                     </button>
 
                     <button
@@ -1684,7 +1698,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       className="w-full py-3.5 px-1 flex items-center gap-3.5 text-left text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] hover:bg-stone-200/40 dark:hover:bg-[#242320] transition cursor-pointer"
                     >
                       <MessageCircle className="w-5 h-5 shrink-0 text-stone-600 dark:text-[#b5b1a8]" />
-                      <span>Sohbet başlat</span>
+                      <span>{t('Sohbet başlat')}</span>
                     </button>
                   </>
                 )}
@@ -1701,8 +1715,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   />
                   <span>
                     {showMorePrompts
-                      ? 'Daha azını görüntüle'
-                      : 'Daha fazlasını görüntüle'}
+                      ? t('Daha azını görüntüle')
+                      : t('Daha fazlasını görüntüle')}
                   </span>
                 </button>
               </div>
@@ -3050,12 +3064,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     }}
                     placeholder={
                       creationMode === 'image'
-                        ? 'Üretilecek görseli tarif edin...'
+                        ? t('Üretilecek görseli tarif edin...')
                         : creationMode === 'video'
-                        ? 'Üretilecek video sahnesini tarif edin...'
+                        ? t('Üretilecek video sahnesini tarif edin...')
                         : compareMode
                         ? `${LUXO_MODELS[compareModelA]?.name || compareModelA} vs ${LUXO_MODELS[compareModelB]?.name || compareModelB}...`
-                        : 'Bir şey yazın...'
+                        : t('Bir şey yazın...')
                     }
                     disabled={isStreaming}
                     className="w-full min-h-[48px] max-h-40 resize-none bg-transparent text-[15px] text-[#1b1a18] dark:text-[#f3f2ee] placeholder:text-stone-400 dark:placeholder:text-[#7a766e] focus:outline-hidden px-4 pt-3.5 pb-2.5"
@@ -3195,6 +3209,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         zeroCostEnabled={zeroCostEnabled}
                         favoriteModelIds={favoriteModelIds}
                         recentModelIds={recentModelIds}
+                        onToggleFavoriteModel={onToggleFavoriteModel}
                         onOpenUpgradeModal={onOpenUpgradeModal}
                         onOpenExtendedCatalog={onOpenExtendedCatalog}
                         onOpenProviderSettings={onOpenProviderSettings}

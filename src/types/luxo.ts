@@ -333,6 +333,8 @@ export interface LuxoUser {
   isUnlockedDevHelper: boolean;
   ageGroup: string;
   theme: 'system' | 'light' | 'dark';
+  /** Arayüz ve varsayılan yanıt dili */
+  language?: 'tr' | 'en';
   accentColor: string;
   customInstructions: string;
   customTone?: string;
@@ -452,6 +454,7 @@ export interface ChatThread {
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
+  pinned?: boolean;
 }
 
 export interface LuxoProject {
