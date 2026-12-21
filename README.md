@@ -1,10 +1,10 @@
 <div align="center">
 
-# Theo AI — Çok modelli yapay zekâ çalışma masası
+# DUO AI — Your Chat,Your Duo!
 
 **Tek arayüzde birden fazla yapay zekâ modeli:** sohbet, araştırma, görsel ve daha fazlası.
 
-[🌐 Canlı site](https://theoai.freecode.page/) · [💻 Kaynak kod](https://github.com/luxoaiofficial/Luxo-AI) · [📦 ZIP indir](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)
+[🌐 Canlı site](https://duoai.freecode.page/) · [💻 Kaynak kod](https://github.com/luxoaiofficial/Luxo-AI) · [📦 ZIP indir](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)
 
 </div>
 
@@ -12,9 +12,9 @@
 
 ## ✨ Nedir?
 
-**Theo AI**, farklı sağlayıcılardaki birçok dil modelini tek bir modern çalışma masasında buluşturan açık kaynaklı bir web uygulamasıdır. Google, OpenRouter, Kilo, TokenRouter ve OpenLLM gibi sağlayıcıların **çalışan modelleri** canlı olarak katalogdan alınır; yalnızca gerçekten yanıt verebilen modeller listede görünür.
+**Duo AI**, farklı sağlayıcılardaki birçok dil modelini tek bir modern çalışma masasında buluşturan açık kaynaklı bir web uygulamasıdır. Google, OpenRouter, Kilo, TokenRouter ve OpenLLM gibi sağlayıcıların **çalışan modelleri** canlı olarak katalogdan alınır; yalnızca gerçekten yanıt verebilen modeller listede görünür.
 
-> Hızlı başla 👉 **[theoai.freecode.page](https://theoai.freecode.page/)** adresine git, **Google ile devam edin** düğmesine bas ve sohbete başla.
+> Hızlı başla 👉 **[duoai.freecode.page](https://duoai.freecode.page/)** adresine git, **Google ile devam edin** düğmesine bas ve sohbete başla.
 
 ## 🚀 Özellikler
 
