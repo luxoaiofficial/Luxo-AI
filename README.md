@@ -56,7 +56,7 @@
 
 Projenin tamamını tek dosya olarak indirmek için:
 
-- **[⬇️ Theo AI — kaynak kodu (ZIP)](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)** — her zaman güncel `main` dalını içerir.
+- **[⬇️ Duo AI — kaynak kodu (ZIP)](https://github.com/luxoaiofficial/Luxo-AI/archive/refs/heads/main.zip)** — her zaman güncel `main` dalını içerir.
 - Ya da depo sayfasında yeşil **Code → Download ZIP** düğmesini kullan.
 
 ## ⚡ Yerelde çalıştırma
@@ -130,6 +130,6 @@ Bu proje kök dizindeki [`Lisans`](Lisans) dosyasında belirtilen şartlarla sun
 
 **Theo AI** ile tek çalışma masasında birçok zekâ. ✦
 
-[theoai.freecode.page](https://theoai.freecode.page/)
+[duoai.freecode.page](https://duoai.freecode.page/)
 
 </div>
