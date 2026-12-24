@@ -128,7 +128,7 @@ Bu proje kök dizindeki [`Lisans`](Lisans) dosyasında belirtilen şartlarla sun
 
 <div align="center">
 
-**Theo AI** ile tek çalışma masasında birçok zekâ. ✦
+**Duo AI** ile tek çalışma masasında birçok zekâ. ✦
 
 [duoai.freecode.page](https://duoai.freecode.page/)
 
